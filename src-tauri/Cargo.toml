@@ -1,6 +1,6 @@
 [package]
 name = "veille-parc"
-version = "0.2.0"
+version = "0.3.0"
 description = "Tableau de bord de supervision du parc informatique"
 authors = ["Veille-Parc"]
 edition = "2021"
@@ -19,6 +19,16 @@ tiny_http = "0.12"
 uuid = { version = "1", features = ["v4"] }
 reqwest = { version = "0.11.27", default-features = false, features = ["blocking", "json", "rustls-tls"] }
 argon2 = "0.5"
+# Two-factor authentication (TOTP, RFC 6238) and its QR code, drawn as SVG without image libraries.
+hmac = "0.12"
+sha1 = "0.10"
+sha2 = "0.10"
+getrandom = "0.2"
+qrcode = { version = "0.14", default-features = false, features = ["svg"] }
+# HTTPS endpoint for the phone app: maintained rustls with the ring provider and a
+# self-signed certificate generated on first start.
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+rcgen = { version = "0.13", default-features = false, features = ["crypto", "pem", "ring"] }
 
 # Argon2 est volontairement coûteux : sans optimisation, la connexion prendrait
 # plusieurs secondes en mode développement.

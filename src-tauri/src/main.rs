@@ -2,6 +2,12 @@
 
 mod account;
 mod channels;
+mod history;
+mod inventory;
+mod maintenance;
+mod mobile_tls;
+mod tickets;
+mod totp;
 
 use network_interface::{NetworkInterface, NetworkInterfaceConfig};
 use serde::{Deserialize, Serialize};
@@ -28,6 +34,11 @@ const MAX_IN_FLIGHT_REQUESTS: usize = 64;
 const HISTORY_MAX_POINTS: usize = 360;
 const REPORT_INTERVAL_SECS: u64 = 5;
 const RECEIVER_PORT: u16 = 38741;
+/// HTTPS endpoint for the phone app (read-only fleet view), with the console's own certificate.
+const MOBILE_TLS_PORT: u16 = 38742;
+/// Newest client version known to this console, by kind. A device that reports an older
+/// version, or none, is flagged as running an outdated agent.
+const AGENT_BASELINE: [(&str, &str); 3] = [("linux", "0.3.0"), ("windows", "0.4.0"), ("android", "1.1.0")];
 // Tolérance sur la durée couverte par la fenêtre d'alerte : les rapports arrivent toutes les ~5 s,
 // donc le premier échantillon tombe rarement pile au début de la fenêtre.
 const SUSTAIN_TOLERANCE_SECS: u64 = 2 * REPORT_INTERVAL_SECS;
@@ -59,6 +70,12 @@ struct LocalMetrics {
     battery_percent: Option<u8>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     battery_charging: Option<bool>,
+    /// Client that sent the report ("linux", "windows", "android") and its version.
+    /// Absent in reports from clients older than 0.3.0 / 1.1.0.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    agent_kind: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    agent_version: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -238,17 +255,26 @@ struct Preferences {
     language: String,
     /// Console locks after this many idle minutes; 0 disables auto-lock.
     auto_lock_minutes: u64,
+    /// "system" (follows the desktop), "light" or "dark".
+    theme: String,
+    /// Accent colour of the interface, one of ACCENTS.
+    accent: String,
 }
 
 impl Default for Preferences {
-    fn default() -> Self { Self { language: "en".into(), auto_lock_minutes: 15 } }
+    fn default() -> Self { Self { language: "en".into(), auto_lock_minutes: 15, theme: "system".into(), accent: "green".into() } }
 }
+
+const THEMES: [&str; 3] = ["system", "light", "dark"];
+const ACCENTS: [&str; 6] = ["green", "blue", "violet", "orange", "rose", "teal"];
 
 const PREFERENCES_FILE: &str = "preferences.json";
 
 fn load_preferences(config_dir: &Path) -> Preferences {
     let mut prefs: Preferences = fs::read_to_string(config_dir.join(PREFERENCES_FILE)).ok().and_then(|text| serde_json::from_str(&text).ok()).unwrap_or_default();
     if prefs.language != "fr" { prefs.language = "en".into(); }
+    if !THEMES.contains(&prefs.theme.as_str()) { prefs.theme = "system".into(); }
+    if !ACCENTS.contains(&prefs.accent.as_str()) { prefs.accent = "green".into(); }
     prefs
 }
 
@@ -274,6 +300,26 @@ struct AdminState {
     prefs: Arc<Mutex<Preferences>>,
     auth: Arc<Mutex<account::AuthState>>,
     mobile: Arc<Mutex<MobileAccess>>,
+    profiles: Arc<Mutex<inventory::Profiles>>,
+    history: Arc<Mutex<history::History>>,
+    maintenance: Arc<Mutex<maintenance::Windows>>,
+    tickets: Arc<Mutex<tickets::Tickets>>,
+    /// SHA-256 fingerprint of the HTTPS certificate, set once the HTTPS endpoint is listening.
+    mobile_tls: Arc<Mutex<Option<String>>>,
+}
+
+impl AdminState {
+    /// True while the device is in planned maintenance: its outage and performance alerts are suspended.
+    fn in_maintenance(&self, device_id: &str, now: u64) -> bool {
+        self.maintenance.lock().is_ok_and(|windows| windows.get(device_id).is_some_and(|window| window.active(now)))
+    }
+
+    /// Runs a change on the incident history and saves it if the change reports `true`.
+    fn with_history(&self, change: impl FnOnce(&mut history::History) -> bool) {
+        if let Ok(mut history) = self.history.lock() {
+            if change(&mut history) { history.save(&self.config_dir, |path, bytes| write_private(path, bytes)); }
+        }
+    }
 }
 
 // ---------- Read-only access for the phone app ----------
@@ -289,12 +335,15 @@ const MOBILE_SESSION_GAP_SECS: u64 = 10 * 60;
 struct MobileAccess {
     enabled: bool,
     token: String,
+    /// Off: only phones on the local network (or a VPN) are answered. On: phones from other
+    /// networks are answered too, but only over HTTPS.
+    allow_remote: bool,
     #[serde(skip)]
     last_seen: HashMap<String, u64>,
 }
 
 impl Default for MobileAccess {
-    fn default() -> Self { Self { enabled: false, token: new_mobile_token(), last_seen: HashMap::new() } }
+    fn default() -> Self { Self { enabled: false, token: new_mobile_token(), allow_remote: false, last_seen: HashMap::new() } }
 }
 
 fn new_mobile_token() -> String { format!("{}{}", uuid::Uuid::new_v4().simple(), &uuid::Uuid::new_v4().simple().to_string()[..8]) }
@@ -314,7 +363,32 @@ fn save_mobile_access(config_dir: &Path, access: &MobileAccess) -> Result<(), St
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
-struct MobileAccessInfo { enabled: bool, token: String, port: u16 }
+struct MobileAccessInfo { enabled: bool, token: String, port: u16, tls_port: Option<u16>, fingerprint: Option<String>, allow_remote: bool }
+
+/// Addresses that cannot come straight from the Internet: private ranges, loopback, link-local,
+/// and 100.64.0.0/10 (carrier-grade NAT, also used by Tailscale and other VPNs). IPv6: loopback,
+/// unique local (fc00::/7), link-local (fe80::/10) and IPv4-mapped private addresses.
+fn is_private_ip(ip: std::net::IpAddr) -> bool {
+    match ip {
+        std::net::IpAddr::V4(v4) => {
+            let [a, b, ..] = v4.octets();
+            v4.is_private() || v4.is_loopback() || v4.is_link_local() || (a == 100 && (b & 0xc0) == 64)
+        }
+        std::net::IpAddr::V6(v6) => match v6.to_ipv4_mapped() {
+            Some(v4) => is_private_ip(std::net::IpAddr::V4(v4)),
+            None => v6.is_loopback() || (v6.segments()[0] & 0xfe00) == 0xfc00 || (v6.segments()[0] & 0xffc0) == 0xfe80,
+        },
+    }
+}
+
+/// Why a phone at `source_ip` is refused before its code is even checked, if it is.
+/// `secure` is true for requests that came through the HTTPS endpoint.
+fn remote_refusal(access: &MobileAccess, source_ip: &str, secure: bool) -> Option<&'static str> {
+    if source_ip.parse().is_ok_and(is_private_ip) { return None; }
+    if !access.allow_remote { return Some("lan-only"); }
+    if !secure { return Some("https-required"); }
+    None
+}
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -325,6 +399,12 @@ struct MobileOverview {
     admin: LocalMetrics,
     clients: Vec<ClientSnapshot>,
     incidents: Vec<ActiveIncident>,
+    /// Location, owner and inventory details by device ID ("local" is the admin computer).
+    profiles: inventory::Profiles,
+    /// Devices in planned maintenance, by device ID.
+    maintenance: maintenance::Windows,
+    /// Newest known client version by kind ("linux", "windows", "android").
+    agent_baseline: HashMap<String, String>,
 }
 
 impl AdminState {
@@ -385,7 +465,7 @@ fn collect_metrics() -> LocalMetrics {
         cpu_percent, cpu_count: system.cpus().len(), ram_total_bytes, ram_used_bytes,
         ram_percent: percent(ram_used_bytes, ram_total_bytes), uptime_seconds: System::uptime(), disks,
         network: NetworkInfo { connected, interfaces },
-        device_kind: None, battery_percent: None, battery_charging: None,
+        device_kind: None, battery_percent: None, battery_charging: None, agent_kind: None, agent_version: None,
     }
 }
 
@@ -408,6 +488,16 @@ fn save_clients_if_dirty(state: &AdminState) {
     });
     if let Err(error) = saved { eprintln!("Enregistrement des postes impossible : {error}"); state.clients_dirty.store(true, Ordering::SeqCst); }
 }
+
+/// Keeps the agent kind and version only when they look like what our clients send.
+fn clean_agent_fields(metrics: &mut LocalMetrics) {
+    if metrics.agent_kind.as_deref().is_some_and(|kind| !AGENT_BASELINE.iter().any(|(known, _)| *known == kind)) { metrics.agent_kind = None; }
+    if metrics.agent_version.as_deref().is_some_and(|version| version.is_empty() || version.len() > 32 || !version.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '+'))) {
+        metrics.agent_version = None;
+    }
+}
+
+fn agent_baseline() -> HashMap<String, String> { AGENT_BASELINE.iter().map(|(kind, version)| (kind.to_string(), version.to_string())).collect() }
 
 fn latest_disk_percent(metrics: &LocalMetrics) -> u8 {
     metrics.disks.iter().find(|disk| disk.mount_point == "/").or_else(|| metrics.disks.first()).map(|disk| disk.percent).unwrap_or(0)
@@ -631,6 +721,13 @@ fn update_performance_incident(state: &AdminState, key: String, device_id: &str,
         } else { (false, false, ActiveIncident { key: key.clone(), kind: "performance".into(), device_id: device_id.into(), host_name: host_name.into(), metric: metric.into(), value, threshold, unit: unit.into(), started_at: timestamp }) }
     };
     if started {
+        state.with_history(|history| history.open(&key, "performance", device_id, host_name, metric, value, threshold, unit, incident.started_at));
+    } else if resolved {
+        state.with_history(|history| { history.update_peak(&key, value); history.close(&key, timestamp, "recovered") });
+    } else if value > threshold {
+        if let Ok(mut history) = state.history.lock() { history.update_peak(&key, value); }
+    }
+    if started {
         add_incident_event(state, "performance_alert", &incident, timestamp);
         let lang = state.lang(); let label = metric_label(&lang, metric);
         notify(state, "performance", &key, tr(&lang,
@@ -647,6 +744,7 @@ fn update_performance_incident(state: &AdminState, key: String, device_id: &str,
 }
 
 fn evaluate_performance(state: &AdminState, device_id: &str, host_name: &str, timestamp: u64) {
+    if state.in_maintenance(device_id, timestamp) { return; }
     let (settings, values) = {
         let Ok(data) = state.data.lock() else { return; };
         let settings = data.settings.clone();
@@ -699,15 +797,29 @@ fn maintenance(state: &AdminState, now: u64) {
             if client.online && now.saturating_sub(client.last_seen) > OFFLINE_AFTER_SECS {
                 client.online = false;
                 state.clients_dirty.store(true, Ordering::SeqCst);
-                disconnected.push((id.clone(), client.metrics.host_name.clone(), client.source_ip.clone()));
+                disconnected.push((id.clone(), client.metrics.host_name.clone(), client.source_ip.clone(), client.last_seen));
             }
         }
     }
-    for (id, host, ip) in disconnected {
+    for (id, host, ip, last_seen) in disconnected {
+        if state.in_maintenance(&id, now) {
+            // Planned maintenance: logged, but no alert, no notification and no incident.
+            if let Ok(mut data) = state.data.lock() { push_audit(&state.config_dir, &mut data, "client_disconnected", &id, &host, &ip, "detail.offlineMaintenance", now); }
+            continue;
+        }
+        // The outage starts at the last report, not when the timeout is noticed.
+        state.with_history(|history| history.open(&format!("offline:{id}"), "offline", &id, &host, "offline", 0.0, 0.0, "", last_seen));
         if let Ok(mut data) = state.data.lock() { push_audit(&state.config_dir, &mut data, "client_disconnected", &id, &host, &ip, "detail.offlineTimeout", now); }
         let message = tr(&state.lang(), format!("⚠️ Veille-Parc · {host} is offline: no report received for more than 15 seconds."), format!("⚠️ Veille-Parc · {host} est hors ligne : aucun rapport reçu depuis plus de 15 secondes."));
         notify(state, "offline", &format!("offline:{id}"), message, false);
     }
+
+    let expired = state.maintenance.lock().map(|mut windows| {
+        let expired = maintenance::take_expired(&mut windows, now);
+        if !expired.is_empty() { let _ = maintenance::save(&state.config_dir, &windows, |path, bytes| write_private(path, bytes)); }
+        expired
+    }).unwrap_or_default();
+    for (id, window) in expired { maintenance_ended(state, &id, &window.host_name, "detail.maintenanceExpired", now); }
 
     let mut completed = Vec::new();
     if let Ok(mut data) = state.data.lock() {
@@ -765,11 +877,254 @@ fn client_snapshots(state: &AdminState) -> Vec<ClientSnapshot> {
     list
 }
 
+// ---------- Inventory and incident history ----------
+
+#[tauri::command]
+fn get_device_profiles(state: tauri::State<'_, AdminState>) -> Result<inventory::Profiles, String> {
+    require_auth(&state)?;
+    Ok(state.profiles.lock().map(|profiles| profiles.clone()).unwrap_or_default())
+}
+
+#[tauri::command]
+fn save_device_profile(state: tauri::State<'_, AdminState>, device_id: String, host_name: String, profile: inventory::DeviceProfile) -> Result<inventory::DeviceProfile, String> {
+    require_auth(&state)?;
+    if device_id.trim().is_empty() || device_id.len() > 128 { return Err("error.clientGone".into()); }
+    let profile = inventory::validate(profile)?;
+    {
+        let mut profiles = state.profiles.lock().map_err(|_| "error.settingsSave".to_string())?;
+        if profile == inventory::DeviceProfile::default() { profiles.remove(&device_id); } else { profiles.insert(device_id.clone(), profile.clone()); }
+        inventory::save(&state.config_dir, &profiles, |path, bytes| write_private(path, bytes))?;
+    }
+    let host: String = host_name.chars().take(100).collect();
+    if let Ok(mut data) = state.data.lock() { push_audit(&state.config_dir, &mut data, "inventory_updated", &device_id, &host, "", "detail.inventoryUpdated", now_secs()); }
+    Ok(profile)
+}
+
+/// Incidents of the last `days` days (1–366), still-open ones included, newest first.
+#[tauri::command]
+fn get_incident_history(state: tauri::State<'_, AdminState>, days: Option<u64>) -> Result<Vec<history::IncidentRecord>, String> {
+    require_auth(&state)?;
+    let days = days.unwrap_or(30).clamp(1, 366);
+    Ok(state.history.lock().map(|history| history.recent(now_secs(), days * 86_400)).unwrap_or_default())
+}
+
+// ---------- Planned maintenance ----------
+
+/// Starts maintenance on a device: open incidents of the device are closed ("maintenance")
+/// and no new outage or performance alert is raised until the window ends.
+fn start_maintenance_for(state: &AdminState, device_id: &str, host_name: &str, minutes: u64, reason: &str, now: u64) -> Result<maintenance::Window, String> {
+    if device_id.trim().is_empty() || device_id.len() > 128 { return Err("error.clientGone".into()); }
+    let window = maintenance::new_window(host_name, minutes, reason, &admin_name(state), now)?;
+    {
+        let mut windows = state.maintenance.lock().map_err(|_| "error.settingsSave".to_string())?;
+        windows.insert(device_id.to_owned(), window.clone());
+        maintenance::save(&state.config_dir, &windows, |path, bytes| write_private(path, bytes))?;
+    }
+    state.with_history(|history| history.close_device(device_id, now, "maintenance"));
+    if let Ok(mut data) = state.data.lock() {
+        data.incidents.retain(|_, incident| incident.device_id != device_id);
+        let detail = if minutes == 0 { "detail.maintenanceOpenEnded".to_string() } else { format!("detail.maintenanceMinutes|{minutes}") };
+        push_audit(&state.config_dir, &mut data, "maintenance_started", device_id, &window.host_name, "", &detail, now);
+    }
+    Ok(window)
+}
+
+/// After maintenance, a device that is still offline is an outage again, starting now.
+fn maintenance_ended(state: &AdminState, device_id: &str, host_name: &str, detail: &str, now: u64) {
+    if let Ok(mut data) = state.data.lock() { push_audit(&state.config_dir, &mut data, "maintenance_ended", device_id, host_name, "", detail, now); }
+    let offline = state.clients.lock().ok().and_then(|clients| clients.get(device_id).map(|client| (!client.online, client.metrics.host_name.clone())));
+    if let Some((true, host)) = offline {
+        state.with_history(|history| history.open(&format!("offline:{device_id}"), "offline", device_id, &host, "offline", 0.0, 0.0, "", now));
+        let message = tr(&state.lang(), format!("⚠️ Veille-Parc · {host} is still offline after its maintenance."), format!("⚠️ Veille-Parc · {host} est toujours hors ligne après sa maintenance."));
+        notify(state, "offline", &format!("offline:{device_id}"), message, false);
+    }
+}
+
+fn end_maintenance_for(state: &AdminState, device_id: &str, now: u64) -> Result<(), String> {
+    let window = {
+        let mut windows = state.maintenance.lock().map_err(|_| "error.settingsSave".to_string())?;
+        let window = windows.remove(device_id).ok_or_else(|| "error.maintenanceNone".to_string())?;
+        maintenance::save(&state.config_dir, &windows, |path, bytes| write_private(path, bytes))?;
+        window
+    };
+    maintenance_ended(state, device_id, &window.host_name, "detail.maintenanceEndedByAdmin", now);
+    Ok(())
+}
+
+#[tauri::command]
+fn get_maintenance(state: tauri::State<'_, AdminState>) -> Result<maintenance::Windows, String> {
+    require_auth(&state)?;
+    let now = now_secs();
+    Ok(state.maintenance.lock().map(|windows| windows.iter().filter(|(_, window)| window.active(now)).map(|(id, window)| (id.clone(), window.clone())).collect()).unwrap_or_default())
+}
+
+/// `minutes` = 0: until the administrator ends it.
+#[tauri::command]
+fn start_maintenance(state: tauri::State<'_, AdminState>, device_id: String, host_name: String, minutes: u64, reason: String) -> Result<maintenance::Window, String> {
+    require_auth(&state)?;
+    start_maintenance_for(&state, &device_id, &host_name, minutes, &reason, now_secs())
+}
+
+#[tauri::command]
+fn end_maintenance(state: tauri::State<'_, AdminState>, device_id: String) -> Result<(), String> {
+    require_auth(&state)?;
+    end_maintenance_for(&state, &device_id, now_secs())
+}
+
+// ---------- Intervention tickets ----------
+
+fn save_tickets(state: &AdminState, tickets: &tickets::Tickets) -> Result<(), String> {
+    tickets.save(&state.config_dir, |path, bytes| write_private(path, bytes))
+}
+
+fn ticket_audit(state: &AdminState, event_type: &str, ticket: &tickets::Ticket) {
+    if let Ok(mut data) = state.data.lock() {
+        push_audit(&state.config_dir, &mut data, event_type, &ticket.device_id, &ticket.host_name, "", &format!("detail.ticket|{}", ticket.id), now_secs());
+    }
+}
+
+/// Opens a ticket. With an alert key, the ticket is linked to that incident of the history.
+fn create_ticket_for(state: &AdminState, device_id: &str, host_name: &str, problem: &str, action: &str, incident_key: &str, now: u64) -> Result<tickets::Ticket, String> {
+    let incident_id = if incident_key.is_empty() { String::new() } else { state.history.lock().ok().and_then(|history| history.latest_id(incident_key)).unwrap_or_default() };
+    let ticket = {
+        let mut list = state.tickets.lock().map_err(|_| "error.settingsSave".to_string())?;
+        let ticket = list.create(device_id, host_name, problem, action, incident_key, &incident_id, &admin_name(state), now)?;
+        save_tickets(state, &list)?;
+        ticket
+    };
+    ticket_audit(state, "ticket_opened", &ticket);
+    Ok(ticket)
+}
+
+/// Newest first.
+#[tauri::command]
+fn get_tickets(state: tauri::State<'_, AdminState>) -> Result<Vec<tickets::Ticket>, String> {
+    require_auth(&state)?;
+    Ok(state.tickets.lock().map(|list| list.list.iter().rev().cloned().collect()).unwrap_or_default())
+}
+
+#[tauri::command]
+fn create_ticket(state: tauri::State<'_, AdminState>, device_id: String, host_name: String, problem: String, action: String, incident_key: Option<String>) -> Result<tickets::Ticket, String> {
+    require_auth(&state)?;
+    create_ticket_for(&state, &device_id, &host_name, &problem, &action, incident_key.as_deref().unwrap_or(""), now_secs())
+}
+
+#[tauri::command]
+fn update_ticket(state: tauri::State<'_, AdminState>, id: u64, problem: String, action: String) -> Result<tickets::Ticket, String> {
+    require_auth(&state)?;
+    let mut list = state.tickets.lock().map_err(|_| "error.settingsSave".to_string())?;
+    let ticket = list.update(id, &problem, &action, now_secs())?;
+    save_tickets(&state, &list)?;
+    Ok(ticket)
+}
+
+#[tauri::command]
+fn close_ticket(state: tauri::State<'_, AdminState>, id: u64, action: String) -> Result<tickets::Ticket, String> {
+    require_auth(&state)?;
+    let ticket = {
+        let mut list = state.tickets.lock().map_err(|_| "error.settingsSave".to_string())?;
+        let ticket = list.close(id, &action, &admin_name(&state), now_secs())?;
+        save_tickets(&state, &list)?;
+        ticket
+    };
+    ticket_audit(&state, "ticket_closed", &ticket);
+    Ok(ticket)
+}
+
+#[tauri::command]
+fn reopen_ticket(state: tauri::State<'_, AdminState>, id: u64) -> Result<tickets::Ticket, String> {
+    require_auth(&state)?;
+    let ticket = {
+        let mut list = state.tickets.lock().map_err(|_| "error.settingsSave".to_string())?;
+        let ticket = list.reopen(id, now_secs())?;
+        save_tickets(&state, &list)?;
+        ticket
+    };
+    ticket_audit(&state, "ticket_reopened", &ticket);
+    Ok(ticket)
+}
+
+// ---------- CSV export ----------
+
+const MAX_EXPORT_BYTES: usize = 64 * 1024 * 1024;
+
+/// Export names come from the interface: letters, digits, dot, dash and underscore, ending in ".csv".
+fn valid_export_name(name: &str) -> bool {
+    let stem = name.strip_suffix(".csv").unwrap_or("");
+    !stem.is_empty() && stem.len() <= 80 && !stem.starts_with('.') && stem.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+}
+
+/// Writes the file in `dir` without replacing an existing one: "name (2).csv", "name (3).csv"…
+fn write_export(dir: &Path, name: &str, content: &str) -> Result<PathBuf, String> {
+    if !valid_export_name(name) { return Err("error.exportName".into()); }
+    if content.len() > MAX_EXPORT_BYTES { return Err("error.exportTooLarge".into()); }
+    fs::create_dir_all(dir).map_err(|_| "error.exportWrite".to_string())?;
+    let stem = name.trim_end_matches(".csv");
+    for attempt in 1..1000 {
+        let path = if attempt == 1 { dir.join(name) } else { dir.join(format!("{stem} ({attempt}).csv")) };
+        match OpenOptions::new().write(true).create_new(true).open(&path) {
+            // UTF-8 byte order mark: spreadsheet programs then read accents correctly.
+            Ok(mut file) => {
+                file.write_all(b"\xEF\xBB\xBF").and_then(|_| file.write_all(content.as_bytes())).map_err(|_| "error.exportWrite".to_string())?;
+                return Ok(path);
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(_) => return Err("error.exportWrite".into()),
+        }
+    }
+    Err("error.exportWrite".into())
+}
+
+/// Saves a CSV built by the interface in the Downloads folder and returns its full path.
+#[tauri::command]
+fn save_export(app: tauri::AppHandle, state: tauri::State<'_, AdminState>, file_name: String, content: String) -> Result<String, String> {
+    require_auth(&state)?;
+    let dir = app.path().download_dir().or_else(|_| app.path().home_dir()).map_err(|_| "error.exportWrite".to_string())?;
+    let path = write_export(&dir, &file_name, &content)?;
+    let shown = path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
+    if let Ok(mut data) = state.data.lock() { push_audit(&state.config_dir, &mut data, "export_saved", "", "", "", &format!("detail.export|{shown}"), now_secs()); }
+    Ok(path.to_string_lossy().into_owned())
+}
+
+/// 15-minute aggregates of the last `days` days (1–30), oldest first, for the CSV export.
+#[tauri::command]
+fn get_metric_aggregates(state: tauri::State<'_, AdminState>, days: Option<u64>) -> Result<Vec<PerformanceAggregate>, String> {
+    require_auth(&state)?;
+    let since = now_secs().saturating_sub(days.unwrap_or(7).clamp(1, 30) * 86_400);
+    Ok(state.data.lock().map(|data| data.aggregates.iter().filter(|item| item.bucket_start >= since).cloned().collect()).unwrap_or_default())
+}
+
+/// Newest known client version by kind, to flag outdated agents.
+#[tauri::command]
+fn get_agent_baseline(state: tauri::State<'_, AdminState>) -> Result<HashMap<String, String>, String> {
+    require_auth(&state)?;
+    Ok(agent_baseline())
+}
+
 #[tauri::command]
 fn get_mobile_access(state: tauri::State<'_, AdminState>) -> Result<MobileAccessInfo, String> {
     require_auth(&state)?;
     let access = state.mobile.lock().map_err(|_| "error.settingsSave".to_string())?;
-    Ok(MobileAccessInfo { enabled: access.enabled, token: access.token.clone(), port: RECEIVER_PORT })
+    let fingerprint = state.mobile_tls.lock().ok().and_then(|tls| tls.clone());
+    Ok(MobileAccessInfo {
+        enabled: access.enabled, token: access.token.clone(), port: RECEIVER_PORT,
+        tls_port: fingerprint.as_ref().map(|_| MOBILE_TLS_PORT), fingerprint, allow_remote: access.allow_remote,
+    })
+}
+
+/// Lets phones outside the local network use the HTTPS endpoint. Off by default.
+#[tauri::command]
+fn set_mobile_remote(state: tauri::State<'_, AdminState>, allowed: bool) -> Result<(), String> {
+    require_auth(&state)?;
+    {
+        let mut access = state.mobile.lock().map_err(|_| "error.settingsSave".to_string())?;
+        if access.allow_remote == allowed { return Ok(()); }
+        access.allow_remote = allowed;
+        save_mobile_access(&state.config_dir, &access)?;
+    }
+    let username = admin_name(&state);
+    audit(&state, if allowed { "mobile_remote_enabled" } else { "mobile_remote_disabled" }, &username, if allowed { "detail.mobileRemoteOn" } else { "detail.mobileRemoteOff" });
+    Ok(())
 }
 
 #[tauri::command]
@@ -836,6 +1191,11 @@ fn forget_client(state: tauri::State<'_, AdminState>, device_id: String) -> Resu
     let Some(client) = removed else { return Err("error.clientGone".into()); };
     state.clients_dirty.store(true, Ordering::SeqCst);
     save_clients_if_dirty(&state);
+    let now = now_secs();
+    state.with_history(|history| history.close_device(&device_id, now, "forgotten"));
+    if let Ok(mut windows) = state.maintenance.lock() {
+        if windows.remove(&device_id).is_some() { let _ = maintenance::save(&state.config_dir, &windows, |path, bytes| write_private(path, bytes)); }
+    }
     if let Ok(mut data) = state.data.lock() {
         data.incidents.retain(|_, incident| incident.device_id != device_id);
         data.buckets.remove(&device_id);
@@ -854,7 +1214,15 @@ fn get_pairing_token(state: tauri::State<'_, AdminState>) -> Result<String, Stri
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
-struct AuthStatus { account_exists: bool, authenticated: bool, username: Option<String>, language: String, auto_lock_minutes: u64, lockout_seconds: u64 }
+struct AuthStatus {
+    account_exists: bool, authenticated: bool, username: Option<String>, language: String, auto_lock_minutes: u64, lockout_seconds: u64,
+    /// The sign-in screen then asks for the code straight away.
+    two_factor: bool,
+    /// Unused recovery codes; only given to a signed-in administrator.
+    recovery_codes_left: usize,
+    theme: String,
+    accent: String,
+}
 
 fn audit(state: &AdminState, event_type: &str, username: &str, details: &str) {
     if let Ok(mut data) = state.data.lock() { push_audit(&state.config_dir, &mut data, event_type, "", username, "", details, now_secs()); }
@@ -868,7 +1236,10 @@ fn get_auth_status(state: tauri::State<'_, AdminState>) -> AuthStatus {
     let auth = state.auth.lock();
     let username = if authenticated { auth.as_ref().ok().and_then(|auth| auth.session.as_ref().map(|session| session.username.clone())) } else { None };
     let lockout_seconds = auth.map(|auth| auth.lockout_remaining(now_secs())).unwrap_or(0);
-    AuthStatus { account_exists: account::load_account(&state.config_dir).is_some(), authenticated, username, language: prefs.language, auto_lock_minutes: prefs.auto_lock_minutes, lockout_seconds }
+    let record = account::load_account(&state.config_dir);
+    let two_factor = record.as_ref().is_some_and(|record| record.totp.is_some());
+    let recovery_codes_left = if authenticated { record.as_ref().and_then(|record| record.totp.as_ref()).map(|totp| totp.recovery_hashes.len()).unwrap_or(0) } else { 0 };
+    AuthStatus { account_exists: record.is_some(), authenticated, username, language: prefs.language, auto_lock_minutes: prefs.auto_lock_minutes, lockout_seconds, two_factor, recovery_codes_left, theme: prefs.theme, accent: prefs.accent }
 }
 
 #[tauri::command]
@@ -878,7 +1249,7 @@ async fn create_admin_account(state: tauri::State<'_, AdminState>, username: Str
     account::validate_password(&password)?;
     if account::load_account(&state.config_dir).is_some() { return Err("error.accountExists".into()); }
     let hash = tauri::async_runtime::spawn_blocking(move || account::hash_password(&password)).await.map_err(|_| "error.accountSave".to_string())??;
-    let record = account::AdminAccount { username: username.clone(), password_hash: hash, created_at: now_secs() };
+    let record = account::AdminAccount { username: username.clone(), password_hash: hash, created_at: now_secs(), totp: None };
     account::save_account(&state.config_dir, &record, write_private)?;
     state.auth.lock().map_err(|_| "error.accountSave".to_string())?.record_success(&username, now_secs());
     audit(&state, "admin_account_created", &username, "detail.accountCreated");
@@ -886,28 +1257,45 @@ async fn create_admin_account(state: tauri::State<'_, AdminState>, username: Str
 }
 
 #[tauri::command]
-async fn login(state: tauri::State<'_, AdminState>, username: String, password: String) -> Result<(), String> {
+async fn login(state: tauri::State<'_, AdminState>, username: String, password: String, code: Option<String>) -> Result<(), String> {
     let now = now_secs();
     let remaining = state.auth.lock().map(|auth| auth.lockout_remaining(now)).unwrap_or(0);
     if remaining > 0 { return Err(format!("error.lockedOut|{remaining}")); }
-    let Some(record) = account::load_account(&state.config_dir) else { return Err("error.noAccount".into()); };
+    let Some(mut record) = account::load_account(&state.config_dir) else { return Err("error.noAccount".into()); };
+    let code = code.unwrap_or_default();
+    // Asked before checking the password, so the answer says nothing about the password.
+    if record.totp.is_some() && code.trim().is_empty() { return Err("error.totpRequired".into()); }
     let username = username.trim().to_owned();
     let hash = record.password_hash.clone();
     // The password is always checked, even for a wrong username, so timing reveals nothing.
     let password_ok = tauri::async_runtime::spawn_blocking(move || account::verify_password(&password, &hash)).await.unwrap_or(false);
-    let ok = password_ok && username == record.username;
+    let mut ok = password_ok && username == record.username;
+    let mut recovery_used = false;
+    if ok {
+        if let Some(config) = record.totp.as_mut() {
+            match totp::check(config, &code, now_secs()) {
+                Some(recovery) => { recovery_used = recovery; account::save_account(&state.config_dir, &record, write_private)?; }
+                None => ok = false,
+            }
+        }
+    }
     let mut auth = state.auth.lock().map_err(|_| "error.loginFailed".to_string())?;
     if ok {
         auth.record_success(&record.username, now_secs());
         drop(auth);
         audit(&state, "admin_login", &record.username, "detail.adminLogin");
+        if recovery_used {
+            let left = record.totp.as_ref().map(|config| config.recovery_hashes.len()).unwrap_or(0);
+            audit(&state, "admin_recovery_code_used", &record.username, &format!("detail.recoveryLeft|{left}"));
+        }
         Ok(())
     } else {
         auth.record_failure(now_secs());
         let remaining = auth.lockout_remaining(now_secs());
         drop(auth);
         audit(&state, "admin_login_failed", &username.chars().take(32).collect::<String>(), "detail.adminLoginFailed");
-        Err(if remaining > 0 { format!("error.lockedOut|{remaining}") } else { "error.invalidCredentials".into() })
+        let wrong = if record.totp.is_some() { "error.invalidCredentialsCode" } else { "error.invalidCredentials" };
+        Err(if remaining > 0 { format!("error.lockedOut|{remaining}") } else { wrong.into() })
     }
 }
 
@@ -946,6 +1334,75 @@ async fn change_password(state: tauri::State<'_, AdminState>, current_password: 
     }
 }
 
+// ---------- Two-factor authentication ----------
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct TotpSetup { secret: String, uri: String, qr_svg: String }
+
+/// Starts the setup: a new secret, shown as a QR code until a first code confirms it.
+#[tauri::command]
+fn begin_totp_setup(state: tauri::State<'_, AdminState>) -> Result<TotpSetup, String> {
+    require_auth(&state)?;
+    let record = account::load_account(&state.config_dir).ok_or_else(|| "error.noAccount".to_string())?;
+    if record.totp.is_some() { return Err("error.totpAlreadyOn".into()); }
+    let secret = totp::new_secret()?;
+    let uri = totp::uri(&secret, &record.username);
+    let qr_svg = totp::qr_svg(&uri)?;
+    state.auth.lock().map_err(|_| "error.totpSetup".to_string())?.pending_totp = Some(secret.clone());
+    Ok(TotpSetup { secret, uri, qr_svg })
+}
+
+/// Turns 2FA on once the app shows a valid code. Returns the recovery codes, shown only once.
+fn confirm_totp_for(state: &AdminState, code: &str, now: u64) -> Result<Vec<String>, String> {
+    let secret = state.auth.lock().ok().and_then(|auth| auth.pending_totp.clone()).ok_or_else(|| "error.totpSetup".to_string())?;
+    let step = totp::verify(&secret, code, now, 0).ok_or_else(|| "error.totpInvalid".to_string())?;
+    let mut record = account::load_account(&state.config_dir).ok_or_else(|| "error.noAccount".to_string())?;
+    let (codes, hashes) = totp::new_recovery_codes()?;
+    record.totp = Some(totp::TotpConfig { secret, enabled_at: now, last_step: step, recovery_hashes: hashes });
+    account::save_account(&state.config_dir, &record, write_private)?;
+    if let Ok(mut auth) = state.auth.lock() { auth.pending_totp = None; }
+    audit(state, "admin_2fa_enabled", &record.username, "detail.twoFactorEnabled");
+    Ok(codes)
+}
+
+#[tauri::command]
+fn confirm_totp_setup(state: tauri::State<'_, AdminState>, code: String) -> Result<Vec<String>, String> {
+    require_auth(&state)?;
+    confirm_totp_for(&state, &code, now_secs())
+}
+
+/// Turns 2FA off: needs the password and a code (or a recovery code).
+#[tauri::command]
+async fn disable_totp(state: tauri::State<'_, AdminState>, password: String, code: String) -> Result<(), String> {
+    require_auth(&state)?;
+    let mut record = account::load_account(&state.config_dir).ok_or_else(|| "error.noAccount".to_string())?;
+    let hash = record.password_hash.clone();
+    let password_ok = tauri::async_runtime::spawn_blocking(move || account::verify_password(&password, &hash)).await.unwrap_or(false);
+    if !password_ok { audit(&state, "admin_login_failed", &record.username, "detail.twoFactorChangeRejected"); return Err("error.wrongPassword".into()); }
+    let config = record.totp.as_mut().ok_or_else(|| "error.totpOff".to_string())?;
+    if totp::check(config, &code, now_secs()).is_none() { audit(&state, "admin_login_failed", &record.username, "detail.twoFactorChangeRejected"); return Err("error.totpInvalid".into()); }
+    record.totp = None;
+    account::save_account(&state.config_dir, &record, write_private)?;
+    audit(&state, "admin_2fa_disabled", &record.username, "detail.twoFactorDisabled");
+    Ok(())
+}
+
+/// Replaces the recovery codes (the old ones stop working). Needs a current code.
+#[tauri::command]
+fn regenerate_recovery_codes(state: tauri::State<'_, AdminState>, code: String) -> Result<Vec<String>, String> {
+    require_auth(&state)?;
+    let mut record = account::load_account(&state.config_dir).ok_or_else(|| "error.noAccount".to_string())?;
+    let config = record.totp.as_mut().ok_or_else(|| "error.totpOff".to_string())?;
+    let step = totp::verify(&config.secret, &code, now_secs(), config.last_step).ok_or_else(|| "error.totpInvalid".to_string())?;
+    let (codes, hashes) = totp::new_recovery_codes()?;
+    config.last_step = step;
+    config.recovery_hashes = hashes;
+    account::save_account(&state.config_dir, &record, write_private)?;
+    audit(&state, "admin_recovery_codes_renewed", &record.username, "detail.recoveryRenewed");
+    Ok(codes)
+}
+
 fn save_preferences(state: &AdminState, update: impl FnOnce(&mut Preferences)) -> Result<(), String> {
     let mut prefs = state.prefs.lock().map_err(|_| "error.settingsSave".to_string())?;
     update(&mut prefs);
@@ -958,6 +1415,14 @@ fn save_preferences(state: &AdminState, update: impl FnOnce(&mut Preferences)) -
 fn set_language(state: tauri::State<'_, AdminState>, language: String) -> Result<(), String> {
     let language = if language == "fr" { "fr" } else { "en" };
     save_preferences(&state, |prefs| prefs.language = language.into())
+}
+
+/// Theme ("system", "light", "dark") and accent colour of the interface.
+#[tauri::command]
+fn set_appearance(state: tauri::State<'_, AdminState>, theme: String, accent: String) -> Result<(), String> {
+    require_auth(&state)?;
+    if !THEMES.contains(&theme.as_str()) || !ACCENTS.contains(&accent.as_str()) { return Err("error.settingsSave".into()); }
+    save_preferences(&state, |prefs| { prefs.theme = theme; prefs.accent = accent; })
 }
 
 #[tauri::command]
@@ -1138,11 +1603,14 @@ fn record_auth_failure(state: &AdminState, source_ip: &str, now: u64, mobile: bo
 }
 
 /// `GET /api/mobile/overview`: the fleet as the phone app shows it. Returns (status, body).
-/// 403 while phone access is off, 401 for a wrong code (counted like rejected pairing codes).
-fn mobile_overview(state: &AdminState, request: &tiny_http::Request, source_ip: &str, now: u64) -> (u16, String) {
-    let presented = request.headers().iter().find(|header| header.field.equiv("Authorization")).map(|header| header.value.as_str().to_owned()).unwrap_or_default();
+/// 403 while phone access is off or the network is not allowed (see `remote_refusal`),
+/// 401 for a wrong code (counted like rejected pairing codes). `presented` is the
+/// Authorization header; `secure` is true when the request came over HTTPS.
+fn mobile_overview(state: &AdminState, presented: &str, source_ip: &str, now: u64, secure: bool) -> (u16, String) {
     let new_session = {
         let Ok(mut access) = state.mobile.lock() else { return (500, r#"{"error":"unavailable"}"#.into()); };
+        // Network first: a refused address does not even learn whether phone access is on.
+        if let Some(reason) = remote_refusal(&access, source_ip, secure) { return (403, format!(r#"{{"error":"{reason}"}}"#)); }
         if !access.enabled { return (403, r#"{"error":"disabled"}"#.into()); }
         let expected = format!("Bearer {}", access.token);
         if !constant_time_eq(presented.as_bytes(), expected.as_bytes()) {
@@ -1163,6 +1631,9 @@ fn mobile_overview(state: &AdminState, request: &tiny_http::Request, source_ip: 
         admin: collect_metrics(),
         clients: client_snapshots(state),
         incidents: state.data.lock().map(|data| data.incidents.values().cloned().collect()).unwrap_or_default(),
+        profiles: state.profiles.lock().map(|profiles| profiles.clone()).unwrap_or_default(),
+        maintenance: state.maintenance.lock().map(|windows| windows.iter().filter(|(_, window)| window.active(now)).map(|(id, window)| (id.clone(), window.clone())).collect()).unwrap_or_default(),
+        agent_baseline: agent_baseline(),
     };
     match serde_json::to_string(&overview) { Ok(body) => (200, body), Err(_) => (500, r#"{"error":"unavailable"}"#.into()) }
 }
@@ -1175,7 +1646,8 @@ fn handle_request(state: &AdminState, mut request: tiny_http::Request) {
     let trace_id = uuid::Uuid::new_v4().simple().to_string();
     let state_code;
     let mut response = if request.method() == &tiny_http::Method::Get && route == "/api/mobile/overview" {
-        let (code, body) = mobile_overview(state, &request, &source_ip, now);
+        let presented = request.headers().iter().find(|header| header.field.equiv("Authorization")).map(|header| header.value.as_str().to_owned()).unwrap_or_default();
+        let (code, body) = mobile_overview(state, &presented, &source_ip, now, false);
         state_code = code;
         tiny_http::Response::from_string(body).with_status_code(code)
             .with_header(tiny_http::Header::from_bytes(&b"Content-Type"[..], &b"application/json; charset=utf-8"[..]).expect("Header JSON valide"))
@@ -1199,7 +1671,8 @@ fn handle_request(state: &AdminState, mut request: tiny_http::Request) {
             let read = request.as_reader().take(MAX_REPORT_BYTES + 1).read_to_string(&mut body);
             let parsed = read.ok().filter(|size| (*size as u64) <= MAX_REPORT_BYTES).and_then(|_| serde_json::from_str::<ClientReport>(&body).ok());
             match parsed.filter(|report| !report.device_id.trim().is_empty() && report.device_id.len() <= 128) {
-                Some(report) => {
+                Some(mut report) => {
+                    clean_agent_fields(&mut report.metrics);
                     state_code = 200;
                     let elapsed = started.elapsed().as_millis().min(u64::MAX as u128) as u64;
                     let report_device_id = report.device_id.clone();
@@ -1218,6 +1691,15 @@ fn handle_request(state: &AdminState, mut request: tiny_http::Request) {
                         clients.insert(report_device_id.clone(), ClientRecord { metrics: report.metrics.clone(), last_seen: now, online: true, source_ip: source_ip.clone() });
                         if should_log_connection { state.clients_dirty.store(true, Ordering::SeqCst); }
                     }
+                    // A disconnect missed during planned maintenance is not an outage.
+                    let suspended = state.in_maintenance(&report_device_id, now);
+                    if was_reconnected {
+                        let key = format!("offline:{report_device_id}");
+                        state.with_history(|history| {
+                            if let Some((_, last_seen)) = missed_disconnect.as_ref().filter(|_| !suspended) { history.open(&key, "offline", &report_device_id, &host_name, "offline", 0.0, 0.0, "", *last_seen); }
+                            history.close(&key, now, "reconnected")
+                        });
+                    }
                     if let Ok(mut data) = state.data.lock() {
                         if let Some((old_ip, _)) = &missed_disconnect {
                             push_audit(&state.config_dir, &mut data, "client_disconnected", &report_device_id, &host_name, old_ip, "detail.missedTimeout", now);
@@ -1227,13 +1709,13 @@ fn handle_request(state: &AdminState, mut request: tiny_http::Request) {
                             push_audit(&state.config_dir, &mut data, "client_connected", &report_device_id, &host_name, &source_ip, detail, now);
                         }
                         let sample = PerformanceSample {
-                            timestamp: now, trace_id: trace_id.clone(), route: route.clone(), app_version: env!("CARGO_PKG_VERSION").into(),
+                            timestamp: now, trace_id: trace_id.clone(), route: route.clone(), app_version: report.metrics.agent_version.clone().unwrap_or_default(),
                             device_id: report_device_id.clone(), host_name: host_name.clone(), cpu_percent: report.metrics.cpu_percent,
                             ram_percent: report.metrics.ram_percent, disk_percent: latest_disk_percent(&report.metrics), ingest_ms: elapsed,
                         };
                         append_sample(&state.config_dir, &mut data, sample);
                     }
-                    if missed_disconnect.is_some() {
+                    if missed_disconnect.is_some() && !suspended {
                         let message = tr(&state.lang(), format!("⚠️ Veille-Parc · {host_name} was offline and has reconnected."), format!("⚠️ Veille-Parc · {host_name} a été hors ligne puis s'est reconnecté."));
                         notify(state, "offline", &format!("offline:{report_device_id}"), message, false);
                     }
@@ -1280,6 +1762,47 @@ fn serve_requests(state: Arc<AdminState>, server: tiny_http::Server) {
     }
 }
 
+/// Answers one request that came through the HTTPS endpoint: only the fleet view exists there.
+fn handle_tls_request(state: &AdminState, request: &mobile_tls::Request) -> mobile_tls::Response {
+    let started = Instant::now();
+    let now = now_secs();
+    let source_ip = request.source_ip.to_canonical().to_string();
+    let known = request.path == "/api/mobile/overview";
+    let (status, body) = if known && request.method == "GET" {
+        mobile_overview(state, &request.authorization, &source_ip, now, true)
+    } else {
+        (404, r#"{"error":"not-found"}"#.into())
+    };
+    // Fixed labels: a path sent by an unknown client never becomes a new route in the statistics.
+    let route = if known { "HTTPS /api/mobile/overview" } else { "HTTPS (other)" };
+    let elapsed = started.elapsed().as_millis().min(u64::MAX as u128) as u64;
+    let trace_id = uuid::Uuid::new_v4().simple().to_string();
+    if let Ok(mut data) = state.data.lock() { add_request_metric(&state.config_dir, &mut data, now, &trace_id, route, status, elapsed); }
+    mobile_tls::Response { status, body }
+}
+
+/// Starts the HTTPS endpoint for the phone app. The certificate is created on first start.
+/// If it cannot start, the console works as before and the phone app keeps using plain HTTP.
+fn start_mobile_tls(state: Arc<AdminState>) {
+    thread::spawn(move || {
+        let identity = match mobile_tls::load_or_create(&state.config_dir, |path, bytes| write_private(path, bytes)) {
+            Ok(identity) => identity,
+            Err(error) => { eprintln!("Certificat HTTPS Veille-Parc indisponible : {error}"); return; }
+        };
+        let config = match mobile_tls::server_config(&identity) {
+            Ok(config) => config,
+            Err(error) => { eprintln!("Configuration HTTPS Veille-Parc invalide : {error}"); return; }
+        };
+        let listener = match std::net::TcpListener::bind(("0.0.0.0", MOBILE_TLS_PORT)) {
+            Ok(listener) => listener,
+            Err(error) => { eprintln!("Point d'accès HTTPS Veille-Parc indisponible : {error}"); return; }
+        };
+        if let Ok(mut tls) = state.mobile_tls.lock() { *tls = Some(identity.fingerprint.clone()); }
+        let handler_state = state.clone();
+        mobile_tls::serve(listener, config, MAX_IN_FLIGHT_REQUESTS, move |request| handle_tls_request(&handler_state, request));
+    });
+}
+
 fn start_monitor(state: Arc<AdminState>) {
     thread::spawn(move || {
         let mut ticks: u64 = 0;
@@ -1312,8 +1835,12 @@ fn main() {
             let data = Arc::new(Mutex::new(load_runtime(&config_dir, now)));
             let prefs = Arc::new(Mutex::new(load_preferences(&config_dir)));
             let mobile = Arc::new(Mutex::new(load_mobile_access(&config_dir)));
-            let state = Arc::new(AdminState { token, clients, data, config_dir, clients_dirty: Arc::new(AtomicBool::new(false)), prefs, auth: Arc::new(Mutex::new(account::AuthState::default())), mobile });
-            start_receiver(state.clone()); start_monitor(state.clone());
+            let profiles = Arc::new(Mutex::new(inventory::load(&config_dir)));
+            let history = Arc::new(Mutex::new(history::History::load(&config_dir, now)));
+            let maintenance = Arc::new(Mutex::new(maintenance::load(&config_dir)));
+            let tickets = Arc::new(Mutex::new(tickets::Tickets::load(&config_dir)));
+            let state = Arc::new(AdminState { token, clients, data, config_dir, clients_dirty: Arc::new(AtomicBool::new(false)), prefs, auth: Arc::new(Mutex::new(account::AuthState::default())), mobile, profiles, history, maintenance, tickets, mobile_tls: Arc::new(Mutex::new(None)) });
+            start_receiver(state.clone()); start_mobile_tls(state.clone()); start_monitor(state.clone());
             app.manage((*state).clone());
             Ok(())
         })
@@ -1322,7 +1849,12 @@ fn main() {
             get_performance_history, get_server_performance_history, get_recent_requests, get_performance_overview, get_active_incidents,
             get_notification_settings, save_notification_settings, send_test_notification, test_channel, telegram_detect_chats,
             get_auth_status, create_admin_account, login, logout, touch_session, change_password, set_language, set_auto_lock,
-            get_mobile_access, set_mobile_access, regenerate_mobile_token
+            get_mobile_access, set_mobile_access, regenerate_mobile_token, set_mobile_remote,
+            get_device_profiles, save_device_profile, get_incident_history,
+            get_maintenance, start_maintenance, end_maintenance,
+            get_tickets, create_ticket, update_ticket, close_ticket, reopen_ticket,
+            save_export, get_metric_aggregates, get_agent_baseline,
+            begin_totp_setup, confirm_totp_setup, disable_totp, regenerate_recovery_codes, set_appearance
         ])
         .run(tauri::generate_context!())
         .expect("Impossible de démarrer Veille-Parc");
@@ -1372,7 +1904,164 @@ mod tests {
             prefs: Arc::new(Mutex::new(Preferences::default())),
             auth: Arc::new(Mutex::new(account::AuthState::default())),
             mobile: Arc::new(Mutex::new(MobileAccess::default())),
+            profiles: Arc::new(Mutex::new(HashMap::new())),
+            history: Arc::new(Mutex::new(history::History::default())),
+            maintenance: Arc::new(Mutex::new(HashMap::new())),
+            tickets: Arc::new(Mutex::new(tickets::Tickets::default())),
+            mobile_tls: Arc::new(Mutex::new(None)),
         })
+    }
+
+    #[test]
+    fn unknown_appearance_values_fall_back_to_the_defaults() {
+        let dir = std::env::temp_dir().join(format!("veille-parc-prefs-{}", uuid::Uuid::new_v4().simple()));
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join(PREFERENCES_FILE), r#"{"language":"fr","autoLockMinutes":5}"#).unwrap();
+        let prefs = load_preferences(&dir);
+        assert_eq!((prefs.language.as_str(), prefs.theme.as_str(), prefs.accent.as_str()), ("fr", "system", "green"));
+        fs::write(dir.join(PREFERENCES_FILE), r#"{"theme":"neon","accent":"url(x)"}"#).unwrap();
+        let prefs = load_preferences(&dir);
+        assert_eq!((prefs.theme.as_str(), prefs.accent.as_str()), ("system", "green"));
+        fs::write(dir.join(PREFERENCES_FILE), r#"{"theme":"dark","accent":"teal"}"#).unwrap();
+        let prefs = load_preferences(&dir);
+        assert_eq!((prefs.theme.as_str(), prefs.accent.as_str()), ("dark", "teal"));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn two_factor_is_turned_on_by_a_first_valid_code() {
+        let state = test_state();
+        let record = account::AdminAccount { username: "admin".into(), password_hash: account::hash_password("password123").unwrap(), created_at: 0, totp: None };
+        account::save_account(&state.config_dir, &record, write_private).unwrap();
+        assert_eq!(confirm_totp_for(&state, "123456", 0).unwrap_err(), "error.totpSetup", "no setup started");
+        let secret = totp::new_secret().unwrap();
+        state.auth.lock().unwrap().pending_totp = Some(secret.clone());
+        let now = 1_700_000_000;
+        let key = totp::base32_decode(&secret).unwrap();
+        let wrong = format!("{:06}", totp::code_at(&key, now / totp::STEP_SECS + 10));
+        assert_eq!(confirm_totp_for(&state, &wrong, now).unwrap_err(), "error.totpInvalid");
+        let right = format!("{:06}", totp::code_at(&key, now / totp::STEP_SECS));
+        let codes = confirm_totp_for(&state, &right, now).unwrap();
+        assert_eq!(codes.len(), 10);
+        let saved = account::load_account(&state.config_dir).unwrap().totp.unwrap();
+        assert_eq!((saved.secret, saved.last_step, saved.recovery_hashes.len()), (secret, now / totp::STEP_SECS, 10));
+        assert!(state.auth.lock().unwrap().pending_totp.is_none());
+    }
+
+    #[test]
+    fn agent_version_is_kept_and_checked() {
+        let state = test_state();
+        let address = start_test_server(&state);
+        let with_agent = |kind: &str, version: &str| report_body("pc-a", "PCA").replacen("\"hostName\"", &format!("\"agentKind\":\"{kind}\",\"agentVersion\":\"{version}\",\"hostName\""), 1);
+        assert_eq!(post(address, &state.token, &with_agent("linux", "0.3.0")), 200);
+        let metrics = state.clients.lock().unwrap()["pc-a"].metrics.clone();
+        assert_eq!((metrics.agent_kind.as_deref(), metrics.agent_version.as_deref()), (Some("linux"), Some("0.3.0")));
+        assert!(state.data.lock().unwrap().samples.iter().any(|sample| sample.device_id == "pc-a" && sample.app_version == "0.3.0"));
+        // Unknown kinds and odd version strings are dropped, the report is still accepted.
+        assert_eq!(post(address, &state.token, &with_agent("toaster", "<script>")), 200);
+        let metrics = state.clients.lock().unwrap()["pc-a"].metrics.clone();
+        assert_eq!((metrics.agent_kind, metrics.agent_version), (None, None));
+    }
+
+    #[test]
+    fn agent_baseline_matches_the_windows_client() {
+        // The Windows client lives in this repository: its version must be the one the console expects.
+        let manifest = fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../client-windows/Cargo.toml")).unwrap();
+        let version = manifest.lines().find_map(|line| line.strip_prefix("version = \"")).and_then(|rest| rest.split('"').next()).unwrap();
+        assert_eq!(agent_baseline()["windows"], version);
+    }
+
+    #[test]
+    fn maintenance_suspends_outages_until_it_ends() {
+        let state = test_state();
+        let address = start_test_server(&state);
+        assert_eq!(post(address, &state.token, &report_body("pc-m", "PCM")), 200);
+        let last_seen = state.clients.lock().unwrap()["pc-m"].last_seen;
+        start_maintenance_for(&state, "pc-m", "PCM", 60, "Windows update", last_seen).unwrap();
+        assert!(state.in_maintenance("pc-m", last_seen + 30));
+        // Offline during maintenance: no incident.
+        maintenance(&state, last_seen + 30);
+        assert!(!state.clients.lock().unwrap()["pc-m"].online);
+        assert!(state.history.lock().unwrap().records.is_empty());
+        // The window ends while the PC is still offline: the outage starts at the end of the window.
+        maintenance(&state, last_seen + 3600);
+        assert!(!state.in_maintenance("pc-m", last_seen + 3600));
+        let history = state.history.lock().unwrap();
+        let record = history.records.iter().find(|record| record.device_id == "pc-m").unwrap();
+        assert_eq!((record.kind.as_str(), record.started_at, record.ended_at), ("offline", last_seen + 3600, None));
+        drop(history);
+        let audit = state.data.lock().unwrap().audit.iter().map(|event| event.event_type.clone()).collect::<Vec<_>>();
+        assert!(audit.contains(&"maintenance_started".to_string()) && audit.contains(&"maintenance_ended".to_string()));
+        assert!(state.config_dir.join(maintenance::MAINTENANCE_FILE).exists());
+    }
+
+    #[test]
+    fn starting_maintenance_closes_open_incidents() {
+        let state = test_state();
+        update_performance_incident(&state, "performance:pc:cpu".into(), "pc", "PC", "cpu", 95.0, 85.0, "%", 3, 1000);
+        start_maintenance_for(&state, "pc", "PC", 0, "", 1100).unwrap();
+        assert!(state.data.lock().unwrap().incidents.is_empty());
+        let history = state.history.lock().unwrap();
+        assert_eq!((history.records[0].ended_at, history.records[0].resolution.as_str()), (Some(1100), "maintenance"));
+        drop(history);
+        assert_eq!(end_maintenance_for(&state, "pc", 1200), Ok(()));
+        assert_eq!(end_maintenance_for(&state, "pc", 1200), Err("error.maintenanceNone".into()));
+    }
+
+    #[test]
+    fn a_ticket_opened_from_an_alert_is_linked_to_its_incident() {
+        let state = test_state();
+        update_performance_incident(&state, "performance:pc:ram".into(), "pc", "PC", "ram", 95.0, 90.0, "%", 3, 1000);
+        let record_id = state.history.lock().unwrap().records[0].id.clone();
+        let ticket = create_ticket_for(&state, "pc", "PC", "RAM full", "", "performance:pc:ram", 1100).unwrap();
+        assert_eq!((ticket.id, ticket.incident_id.as_str(), ticket.status.as_str()), (1, record_id.as_str(), "open"));
+        let manual = create_ticket_for(&state, "pc", "PC", "Keyboard missing", "", "", 1200).unwrap();
+        assert_eq!((manual.id, manual.incident_id.as_str()), (2, ""));
+        assert!(state.config_dir.join(tickets::TICKETS_FILE).exists());
+        assert!(state.data.lock().unwrap().audit.iter().any(|event| event.event_type == "ticket_opened" && event.details == "detail.ticket|1"));
+    }
+
+    #[test]
+    fn exports_never_leave_the_folder_or_replace_a_file() {
+        let dir = std::env::temp_dir().join(format!("veille-parc-export-{}", uuid::Uuid::new_v4().simple()));
+        for bad in ["../x.csv", "a/b.csv", ".csv", ".hidden.csv", "x.txt", "x", "é.csv"] { assert_eq!(write_export(&dir, bad, "a").unwrap_err(), "error.exportName", "{bad}"); }
+        let first = write_export(&dir, "veille-parc-devices.csv", "a;b\n").unwrap();
+        let second = write_export(&dir, "veille-parc-devices.csv", "c;d\n").unwrap();
+        assert_eq!(second.file_name().unwrap().to_string_lossy(), "veille-parc-devices (2).csv");
+        assert_eq!(fs::read(&first).unwrap(), b"\xEF\xBB\xBFa;b\n");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn outages_are_kept_in_the_history() {
+        let state = test_state();
+        let address = start_test_server(&state);
+        assert_eq!(post(address, &state.token, &report_body("pc-9", "PC9")), 200);
+        // The device stops reporting: the monitor marks it offline 20 s after its last report.
+        let last_seen = state.clients.lock().unwrap()["pc-9"].last_seen;
+        maintenance(&state, last_seen + 20);
+        {
+            let history = state.history.lock().unwrap();
+            let record = history.records.iter().find(|record| record.device_id == "pc-9").unwrap();
+            assert_eq!((record.kind.as_str(), record.started_at, record.ended_at), ("offline", last_seen, None));
+        }
+        assert_eq!(post(address, &state.token, &report_body("pc-9", "PC9")), 200);
+        let history = state.history.lock().unwrap();
+        let record = history.records.iter().find(|record| record.device_id == "pc-9").unwrap();
+        assert_eq!(record.resolution, "reconnected");
+        assert!(record.ended_at.is_some());
+        assert!(state.config_dir.join(history::HISTORY_FILE).exists());
+    }
+
+    #[test]
+    fn performance_incidents_are_kept_in_the_history() {
+        let state = test_state();
+        update_performance_incident(&state, "performance:pc:cpu".into(), "pc", "PC", "cpu", 90.0, 85.0, "%", 3, 1000);
+        update_performance_incident(&state, "performance:pc:cpu".into(), "pc", "PC", "cpu", 97.0, 85.0, "%", 3, 1060);
+        update_performance_incident(&state, "performance:pc:cpu".into(), "pc", "PC", "cpu", 40.0, 85.0, "%", 3, 1300);
+        let history = state.history.lock().unwrap();
+        let record = &history.records[0];
+        assert_eq!((record.peak, record.started_at, record.ended_at, record.resolution.as_str()), (97.0, 1000, Some(1300), "recovered"));
     }
 
     fn get(address: std::net::SocketAddr, path: &str, token: &str) -> (u16, String) {
@@ -1416,6 +2105,97 @@ mod tests {
         assert_eq!(get(address, "/api/mobile/overview", &mobile_token).0, 200);
         let connected = state.data.lock().unwrap().audit.iter().filter(|event| event.event_type == "mobile_connected").count();
         assert_eq!(connected, 1, "polling again soon is not a new connection");
+    }
+
+    #[test]
+    fn only_local_and_vpn_addresses_count_as_private() {
+        let private = ["10.1.2.3", "172.16.0.1", "172.31.255.255", "192.168.1.20", "127.0.0.1", "169.254.10.1", "100.64.0.1", "100.127.255.254", "::1", "fd12:3456::1", "fe80::1", "::ffff:192.168.1.20"];
+        let public = ["8.8.8.8", "172.32.0.1", "100.128.0.1", "100.63.255.255", "203.0.113.5", "2001:db8::1", "2a01:e0a::1", "::ffff:8.8.8.8"];
+        for ip in private { assert!(is_private_ip(ip.parse().unwrap()), "{ip} is private"); }
+        for ip in public { assert!(!is_private_ip(ip.parse().unwrap()), "{ip} is public"); }
+    }
+
+    #[test]
+    fn phones_outside_the_network_need_remote_access_and_https() {
+        let state = test_state();
+        let now = now_secs();
+        assert_eq!(mobile_overview(&state, "", "203.0.113.5", now, true).1, r#"{"error":"lan-only"}"#, "outsiders do not learn whether phone access is on");
+        let token = {
+            let mut access = state.mobile.lock().unwrap();
+            access.enabled = true;
+            format!("Bearer {}", access.token)
+        };
+        assert_eq!(mobile_overview(&state, &token, "192.168.1.20", now, false).0, 200, "plain HTTP stays available on the local network");
+        assert_eq!(mobile_overview(&state, &token, "203.0.113.5", now, true), (403, r#"{"error":"lan-only"}"#.to_string()));
+        assert_eq!(mobile_overview(&state, "Bearer wrong", "203.0.113.5", now, true).0, 403, "refused before the code is checked");
+        state.mobile.lock().unwrap().allow_remote = true;
+        assert_eq!(mobile_overview(&state, &token, "203.0.113.5", now, false), (403, r#"{"error":"https-required"}"#.to_string()));
+        assert_eq!(mobile_overview(&state, &token, "203.0.113.5", now, true).0, 200);
+        assert_eq!(mobile_overview(&state, "Bearer wrong", "203.0.113.5", now, true).0, 401);
+        let failures = state.data.lock().unwrap().audit.iter().filter(|event| event.event_type == "mobile_auth_failed").count();
+        assert_eq!(failures, 1, "only the wrong code that reached the check is counted");
+        let saved: MobileAccess = serde_json::from_str(r#"{"enabled":true,"token":"0123456789abcdef0123"}"#).unwrap();
+        assert!(!saved.allow_remote, "files written by older versions keep remote access off");
+    }
+
+    /// Accepts exactly one certificate, by SHA-256 fingerprint: what the phone app does.
+    #[derive(Debug)]
+    struct PinnedCertificate { fingerprint: String, provider: Arc<rustls::crypto::CryptoProvider> }
+
+    impl rustls::client::danger::ServerCertVerifier for PinnedCertificate {
+        fn verify_server_cert(&self, end_entity: &rustls::pki_types::CertificateDer<'_>, _: &[rustls::pki_types::CertificateDer<'_>], _: &rustls::pki_types::ServerName<'_>, _: &[u8], _: rustls::pki_types::UnixTime) -> Result<rustls::client::danger::ServerCertVerified, rustls::Error> {
+            if mobile_tls::fingerprint(end_entity) == self.fingerprint { Ok(rustls::client::danger::ServerCertVerified::assertion()) } else { Err(rustls::Error::General("certificate changed".into())) }
+        }
+        fn verify_tls12_signature(&self, message: &[u8], cert: &rustls::pki_types::CertificateDer<'_>, dss: &rustls::DigitallySignedStruct) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
+            rustls::crypto::verify_tls12_signature(message, cert, dss, &self.provider.signature_verification_algorithms)
+        }
+        fn verify_tls13_signature(&self, message: &[u8], cert: &rustls::pki_types::CertificateDer<'_>, dss: &rustls::DigitallySignedStruct) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
+            rustls::crypto::verify_tls13_signature(message, cert, dss, &self.provider.signature_verification_algorithms)
+        }
+        fn supported_verify_schemes(&self) -> Vec<rustls::SignatureScheme> { self.provider.signature_verification_algorithms.supported_schemes() }
+    }
+
+    #[allow(deprecated)]
+    fn https_get(address: std::net::SocketAddr, fingerprint: &str, request: &str) -> std::io::Result<String> {
+        let provider = Arc::new(rustls::crypto::ring::default_provider());
+        let verifier = PinnedCertificate { fingerprint: fingerprint.into(), provider: provider.clone() };
+        let config = rustls::ClientConfig::builder_with_provider(provider).with_safe_default_protocol_versions().unwrap()
+            .dangerous().with_custom_certificate_verifier(Arc::new(verifier)).with_no_client_auth();
+        let connection = rustls::ClientConnection::new(Arc::new(config), "veille-parc".try_into().unwrap()).map_err(std::io::Error::other)?;
+        let mut tls = rustls::StreamOwned::new(connection, TcpStream::connect(address)?);
+        tls.write_all(request.as_bytes())?;
+        let mut response = String::new();
+        tls.read_to_string(&mut response)?;
+        Ok(response)
+    }
+
+    #[test]
+    fn the_fleet_view_is_served_over_https_to_a_pinned_phone() {
+        let state = test_state();
+        let identity = mobile_tls::load_or_create(&state.config_dir, |path, bytes| write_private(path, bytes)).unwrap();
+        let config = mobile_tls::server_config(&identity).unwrap();
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let handler_state = state.clone();
+        thread::spawn(move || mobile_tls::serve(listener, config, 4, move |request| handle_tls_request(&handler_state, request)));
+        let token = {
+            let mut access = state.mobile.lock().unwrap();
+            access.enabled = true;
+            access.token.clone()
+        };
+        let overview = format!("GET /api/mobile/overview HTTP/1.1\r\nHost: veille-parc\r\nAuthorization: Bearer {token}\r\n\r\n");
+        let response = https_get(address, &identity.fingerprint, &overview).unwrap();
+        assert!(response.starts_with("HTTP/1.1 200 OK\r\n"), "{response}");
+        let body = response.split_once("\r\n\r\n").unwrap().1;
+        assert!(serde_json::from_str::<serde_json::Value>(body).unwrap()["admin"]["hostName"].is_string());
+        let wrong = https_get(address, &identity.fingerprint, "GET /api/mobile/overview HTTP/1.1\r\nAuthorization: Bearer nope\r\n\r\n").unwrap();
+        assert!(wrong.starts_with("HTTP/1.1 401 "), "{wrong}");
+        let report = https_get(address, &identity.fingerprint, "POST /api/report HTTP/1.1\r\nContent-Length: 0\r\n\r\n").unwrap();
+        assert!(report.starts_with("HTTP/1.1 404 "), "reports are not accepted on the HTTPS endpoint yet");
+        let other_pin = "00:".repeat(31) + "00";
+        assert!(https_get(address, &other_pin, &overview).is_err(), "a phone that pinned another certificate refuses this one");
+        let routes: Vec<String> = state.data.lock().unwrap().requests.iter().map(|item| item.route.clone()).collect();
+        assert!(routes.contains(&"HTTPS /api/mobile/overview".to_string()) && routes.contains(&"HTTPS (other)".to_string()));
     }
 
     #[test]

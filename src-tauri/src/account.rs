@@ -22,6 +22,9 @@ pub struct AdminAccount {
     pub username: String,
     pub password_hash: String,
     pub created_at: u64,
+    /// Two-factor authentication, when enabled.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub totp: Option<crate::totp::TotpConfig>,
 }
 
 pub struct Session {
@@ -34,6 +37,8 @@ pub struct AuthState {
     pub session: Option<Session>,
     pub failures: u32,
     pub locked_until: u64,
+    /// Secret being set up: shown as a QR code, saved once a first code confirms it.
+    pub pending_totp: Option<String>,
 }
 
 impl AuthState {

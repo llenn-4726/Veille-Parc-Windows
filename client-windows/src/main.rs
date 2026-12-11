@@ -45,6 +45,8 @@ struct LocalMetrics {
     host_name: String, os_name: String, cpu_percent: u8, cpu_count: usize,
     ram_total_bytes: u64, ram_used_bytes: u64, ram_percent: u8,
     uptime_seconds: u64, disks: Vec<DiskInfo>, network: NetworkInfo,
+    /// Lets the console flag outdated clients (console 0.3.0 and later; older consoles ignore it).
+    agent_kind: &'static str, agent_version: &'static str,
 }
 
 #[derive(Serialize)]
@@ -90,6 +92,7 @@ fn collect(system: &mut System) -> LocalMetrics {
         ram_total_bytes, ram_used_bytes, ram_percent: percent(ram_used_bytes, ram_total_bytes),
         uptime_seconds: System::uptime(), disks,
         network: NetworkInfo { connected, interfaces },
+        agent_kind: "windows", agent_version: env!("CARGO_PKG_VERSION"),
     }
 }
 
@@ -454,6 +457,7 @@ mod tests {
             assert!(value["metrics"].get(key).is_some(), "missing {key}");
         }
         assert_eq!(value["deviceId"], "pc-1");
+        assert_eq!((value["metrics"]["agentKind"].as_str(), value["metrics"]["agentVersion"].as_str()), (Some("windows"), Some(env!("CARGO_PKG_VERSION"))));
     }
 
     #[test]
