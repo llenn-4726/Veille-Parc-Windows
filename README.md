@@ -8,6 +8,8 @@
 
 *[Version française](README.fr.md)*
 
+> **Windows version (branch `windows`).** This branch adds the Windows client ([`client-windows/`](client-windows/README.md)) and builds everything on Windows with GitHub Actions. Download the console installer and `Veille-Parc-Client.exe` from the [windows-latest release](https://github.com/llenn-4726/Veille-Parc-Linux-Win/releases/tag/windows-latest). The Linux version on `main` is unchanged.
+
 Cross-platform desktop application for monitoring the school's computer fleet. It uses a native Tauri 2 window, a JavaScript interface and a Rust backend. The interface is in English by default; French can be selected on the sign-in screen or in **Settings**.
 
 ## Set up the environment

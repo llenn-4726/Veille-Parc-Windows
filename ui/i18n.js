@@ -122,7 +122,7 @@ const en = {
   'alerts.toCheck': 'To check',
   'alerts.performance': 'Performance',
 
-  'pairing.title': 'Pair a Linux client',
+  'pairing.title': 'Pair a Linux or Windows client',
   'pairing.subtitle': 'Enter this information in the Veille-Parc client window.',
   'pairing.step1': 'IP address of this server',
   'pairing.step1Hint': 'Pick the address on the local network shared with the client PC.',
@@ -509,7 +509,7 @@ const fr = {
   'alerts.toCheck': 'À vérifier',
   'alerts.performance': 'Performance',
 
-  'pairing.title': 'Associer un client Linux',
+  'pairing.title': 'Associer un client Linux ou Windows',
   'pairing.subtitle': 'Utilise ces informations dans la fenêtre du client Veille-Parc.',
   'pairing.step1': 'Adresse IP de ce serveur',
   'pairing.step1Hint': 'Choisis l’adresse du réseau local partagé avec le PC client.',

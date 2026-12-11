@@ -1,0 +1,77 @@
+# Builds the Windows version on a real Windows machine: the admin console installers
+# (NSIS .exe and .msi) and the Windows client. Every push to the `windows` branch also
+# refreshes the "windows-latest" pre-release, so the files can be downloaded from GitHub.
+name: Windows build
+
+on:
+  push:
+    branches: [windows]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            src-tauri
+            client-windows
+
+      - name: Install JavaScript dependencies
+        run: npm ci
+
+      - name: Test the console
+        run: cargo test --manifest-path src-tauri/Cargo.toml
+
+      - name: Test the Windows client
+        run: cargo test --manifest-path client-windows/Cargo.toml
+
+      - name: Build the console installers
+        run: npm run tauri build
+
+      - name: Build the Windows client
+        run: cargo build --release --manifest-path client-windows/Cargo.toml
+
+      - name: Collect the files
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force release | Out-Null
+          Copy-Item src-tauri/target/release/bundle/nsis/*.exe release/
+          Copy-Item src-tauri/target/release/bundle/msi/*.msi release/
+          Copy-Item client-windows/target/release/veille-parc-client.exe release/Veille-Parc-Client.exe
+          Get-ChildItem release
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: veille-parc-windows
+          path: release/*
+
+      - name: Publish the "windows-latest" pre-release
+        if: github.ref == 'refs/heads/windows'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release delete windows-latest --yes --cleanup-tag || true
+          gh release create windows-latest release/* \
+            --target "$GITHUB_SHA" --prerelease \
+            --title "Veille-Parc for Windows (latest build)" \
+            --notes "Built automatically from the \`windows\` branch (commit $GITHUB_SHA).
+
+          - **Veille-Parc_*_x64-setup.exe** or **.msi**: admin console installer.
+          - **Veille-Parc-Client.exe**: client for the Windows PCs to monitor (no installation needed, double-click it).
+
+          The files are not code-signed: Windows SmartScreen may show *Windows protected your PC*. Click **More info**, then **Run anyway**."

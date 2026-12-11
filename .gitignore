@@ -6,3 +6,4 @@ client-linux/target/
 client.conf
 client-linux/client.conf
 .veille-parc-client-ready
+client-windows/target/

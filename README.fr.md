@@ -8,6 +8,8 @@
 
 *[English version](README.md)*
 
+> **Version Windows (branche `windows`).** Cette branche ajoute le client Windows ([`client-windows/`](client-windows/README.fr.md)) et compile tout sous Windows avec GitHub Actions. Télécharge l'installeur de la console et `Veille-Parc-Client.exe` depuis la [version windows-latest](https://github.com/llenn-4726/Veille-Parc-Linux-Win/releases/tag/windows-latest). La version Linux sur `main` ne change pas.
+
 Application de bureau multiplateforme pour la supervision du parc informatique du lycée. Elle utilise une fenêtre native Tauri 2, une interface JavaScript et un backend Rust. L'interface est en anglais par défaut ; le français se choisit sur l'écran de connexion ou dans **Paramètres**.
 
 ## Préparer l'environnement
