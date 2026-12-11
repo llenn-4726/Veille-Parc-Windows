@@ -2,7 +2,7 @@
 
 *[Version française](README.fr.md)*
 
-The client reads the PC's resources and sends a report to the admin console every 5 seconds: CPU, RAM, volumes, network status, IP/netmask/MAC and uptime. It does not collect files, processes or passwords, and it does not scan the network. It uses the same protocol as the Linux client.
+The client reads the PC's resources and sends a report to the admin console every 5 seconds: CPU, RAM, volumes, network status, IP/netmask/MAC and uptime. Each report also carries the client's kind and version (`windows`, 0.4.0), so the console can flag outdated clients. It does not collect files, processes or passwords, and it does not scan the network. It uses the same protocol as the Linux client.
 
 ## Install
 

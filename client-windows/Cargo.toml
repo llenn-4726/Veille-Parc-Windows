@@ -1,6 +1,6 @@
 [package]
 name = "veille-parc-client-windows"
-version = "0.3.0"
+version = "0.4.0"
 edition = "2021"
 description = "Veille-Parc client for Windows: sends this PC's measurements to the admin console"
 
