@@ -279,9 +279,10 @@ fn send_report(config: &Config, report: &Report) -> Result<(), String> {
     stream.set_read_timeout(Some(Duration::from_secs(3))).ok();
     stream.set_write_timeout(Some(Duration::from_secs(3))).ok();
     let body = serde_json::to_vec(report).map_err(|error| error.to_string())?;
-    write!(stream, "POST /api/report HTTP/1.1\r\nHost: {address}\r\nAuthorization: Bearer {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", config.token, body.len())
-        .map_err(|error| error.to_string())?;
-    stream.write_all(&body).map_err(|error| error.to_string())?;
+    // Headers and body in one write: a single packet, nothing left half-sent if the server answers early.
+    let mut request = format!("POST /api/report HTTP/1.1\r\nHost: {address}\r\nAuthorization: Bearer {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", config.token, body.len()).into_bytes();
+    request.extend_from_slice(&body);
+    stream.write_all(&request).map_err(|error| error.to_string())?;
     let mut response = String::new();
     let _ = stream.read_to_string(&mut response);
     let status = response.split_whitespace().nth(1).unwrap_or("");
@@ -461,11 +462,21 @@ mod tests {
         let port = listener.local_addr().unwrap().port();
         let server = std::thread::spawn(move || {
             let (mut stream, _) = listener.accept().unwrap();
-            let mut buffer = vec![0u8; 65536];
-            let size = stream.read(&mut buffer).unwrap();
-            let request = String::from_utf8_lossy(&buffer[..size]).to_string();
-            stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok").unwrap();
-            request
+            // Read the whole request (headers + Content-Length bytes) before answering, like a real server.
+            let mut data = Vec::new();
+            let mut chunk = [0u8; 4096];
+            loop {
+                let size = stream.read(&mut chunk).unwrap();
+                if size == 0 { break; }
+                data.extend_from_slice(&chunk[..size]);
+                let text = String::from_utf8_lossy(&data).to_string();
+                if let Some((head, body)) = text.split_once("\r\n\r\n") {
+                    let length = head.lines().find_map(|line| line.strip_prefix("Content-Length: ")).and_then(|value| value.trim().parse::<usize>().ok()).unwrap_or(0);
+                    if body.len() >= length { break; }
+                }
+            }
+            stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok").unwrap();
+            String::from_utf8_lossy(&data).to_string()
         });
         let config = Config { server_ip: "127.0.0.1".into(), token: "0123456789abcdef0123".into(), port };
         let mut system = System::new_all();
