@@ -1,11 +1,11 @@
 # Builds the Windows version on a real Windows machine: the admin console installers
-# (NSIS .exe and .msi) and the Windows client. Every push to the `windows` branch also
-# refreshes the "windows-latest" pre-release, so the files can be downloaded from GitHub.
+# (NSIS .exe and .msi) and the Windows client. Every push to `main` also
+# refreshes the "latest" release, so the files can be downloaded from GitHub.
 name: Windows build
 
 on:
   push:
-    branches: [windows]
+    branches: [main]
   workflow_dispatch:
 
 permissions:
@@ -59,17 +59,17 @@ jobs:
           name: veille-parc-windows
           path: release/*
 
-      - name: Publish the "windows-latest" pre-release
-        if: github.ref == 'refs/heads/windows'
+      - name: Publish the "latest" release
+        if: github.ref == 'refs/heads/main'
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release delete windows-latest --yes --cleanup-tag || true
-          gh release create windows-latest release/* \
-            --target "$GITHUB_SHA" --prerelease \
+          gh release delete latest --yes --cleanup-tag || true
+          gh release create latest release/* \
+            --target "$GITHUB_SHA" \
             --title "Veille-Parc for Windows (latest build)" \
-            --notes "Built automatically from the \`windows\` branch (commit $GITHUB_SHA).
+            --notes "Built automatically from \`main\` (commit $GITHUB_SHA).
 
           - **Veille-Parc_*_x64-setup.exe** or **.msi**: admin console installer.
           - **Veille-Parc-Client.exe**: client for the Windows PCs to monitor (no installation needed, double-click it).

@@ -7,7 +7,7 @@ Le client lit les ressources du PC et envoie un rapport à la console admin tout
 ## Installation
 
 1. Sur l'ordinateur admin, ouvre Veille-Parc et connecte-toi. Dans **Associer un client**, note l'adresse IP admin et copie le code d'association.
-2. Sur le PC Windows à superviser, télécharge `Veille-Parc-Client.exe` depuis la [version windows-latest](https://github.com/llenn-4726/Veille-Parc-Linux-Win/releases/tag/windows-latest) et double-clique dessus. Aucun droit administrateur n'est nécessaire.
+2. Sur le PC Windows à superviser, télécharge `Veille-Parc-Client.exe` depuis la [version latest](https://github.com/llenn-4726/Veille-Parc-Windows/releases/tag/latest) et double-clique dessus. Aucun droit administrateur n'est nécessaire.
 3. Saisis l'adresse IP admin et le code d'association, puis clique sur **Enregistrer et démarrer**.
 
 Le programme se copie dans `%LOCALAPPDATA%\Veille-Parc`, démarre l'agent en arrière-plan (sans fenêtre) et l'ajoute au démarrage de la session Windows (`HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Run`). Après un redémarrage, il reprend sans redemander la configuration. La fenêtre est en français quand Windows est en français, en anglais sinon.

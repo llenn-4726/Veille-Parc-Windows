@@ -1,4 +1,4 @@
-# Veille-Parc
+# Veille-Parc pour Windows
 
 <h1 align="center">Mon Projet</h1>
 
@@ -8,16 +8,28 @@
 
 *[English version](README.md)*
 
-> **Version Windows (branche `windows`).** Cette branche ajoute le client Windows ([`client-windows/`](client-windows/README.fr.md)) et compile tout sous Windows avec GitHub Actions. Télécharge l'installeur de la console et `Veille-Parc-Client.exe` depuis la [version windows-latest](https://github.com/llenn-4726/Veille-Parc-Linux-Win/releases/tag/windows-latest). La version Linux sur `main` ne change pas.
+> **Édition Windows.** Ce dépôt contient la console admin pour Windows et le client Windows ([`client-windows/`](client-windows/README.fr.md)). Tout est compilé et testé sous Windows par GitHub Actions. L'édition Linux est dans [Veille-Parc-Linux-Win](https://github.com/llenn-4726/Veille-Parc-Linux-Win), l'application téléphone dans [Veille-Parc-Android](https://github.com/llenn-4726/Veille-Parc-Android). Toutes les éditions utilisent le même protocole : une console Windows peut superviser des PC Linux et des téléphones, et inversement.
+
+## Installation sous Windows
+
+Télécharge les fichiers depuis la [version latest](https://github.com/llenn-4726/Veille-Parc-Windows/releases/tag/latest) :
+
+- **Ordinateur admin :** `Veille-Parc_<version>_x64-setup.exe` (ou le `.msi`). Windows 10 et 11 contiennent déjà le runtime WebView2 nécessaire à la console.
+- **Chaque PC Windows à superviser :** `Veille-Parc-Client.exe`, voir [le README du client](client-windows/README.fr.md).
+
+Les fichiers ne sont pas signés : Windows SmartScreen peut afficher *Windows a protégé votre ordinateur*. Clique sur **Informations complémentaires**, puis **Exécuter quand même**.
+
+Sur l'ordinateur admin, autorise le port TCP 38741 depuis le réseau local uniquement. Dans PowerShell en administrateur :
+
+```powershell
+New-NetFirewallRule -DisplayName "Veille-Parc" -Direction Inbound -Protocol TCP -LocalPort 38741 -RemoteAddress LocalSubnet -Action Allow
+```
 
 Application de bureau multiplateforme pour la supervision du parc informatique du lycée. Elle utilise une fenêtre native Tauri 2, une interface JavaScript et un backend Rust. L'interface est en anglais par défaut ; le français se choisit sur l'écran de connexion ou dans **Paramètres**.
 
 ## Préparer l'environnement
 
-Installer Node.js (npm inclus) et Rust (`rustup`). La compilation Tauri demande aussi les outils système de la plateforme :
-
-- **Windows :** Microsoft C++ Build Tools et le WebView2 Runtime.
-- **Linux :** les paquets de développement système de Tauri/WebKitGTK pour la distribution utilisée (par exemple `webkit2gtk-4.1`, `build-essential`, `curl`, `wget`, `file`, `libxdo-dev`, `libssl-dev`, `librsvg2-dev` et `libayatana-appindicator3-dev` sur Debian/Ubuntu récents).
+Installer Node.js (npm inclus), Rust (`rustup`) et les Microsoft C++ Build Tools. Le runtime WebView2 fait déjà partie de Windows 10 et 11.
 
 ## Lancer en mode développement
 
@@ -36,7 +48,7 @@ Pour produire un installateur ou un binaire pour le système courant :
 npm run tauri build
 ```
 
-Les artefacts sont créés dans `src-tauri/target/release/bundle`. Il faut construire séparément sur Windows et Linux pour obtenir un paquet natif adapté à chaque système.
+Les installeurs sont créés dans `src-tauri/target/release/bundle/nsis` (`.exe`) et `src-tauri/target/release/bundle/msi` (`.msi`). GitHub Actions fait la même chose à chaque push sur `main` et publie les fichiers dans la version `latest`.
 
 ## Compte administrateur
 
@@ -61,11 +73,11 @@ L'application lit le nom du PC, le système d'exploitation, l'occupation CPU/RAM
 - **Alertes de performance :** par défaut, le P95 CPU au-dessus de 85 %, RAM au-dessus de 90 % ou disque au-dessus de 95 %, ou la latence P95 du récepteur au-dessus de 800 ms pendant trois minutes ouvre un incident. Le taux d'erreur HTTP supérieur à 2 % pendant cinq minutes déclenche aussi une alerte. Les seuils et durées sont réglables dans **Notifications**. Le retour à la normale ferme l'incident et envoie un message de résolution si un webhook performance est configuré.
 - **Notifications :** dans **Notifications**, clique sur l'application qui doit recevoir les alertes : Discord, Slack, Microsoft Teams, Telegram, WhatsApp, notifications push sur téléphone (ntfy) ou n'importe quel webhook HTTPS. Une fenêtre d'aide affiche les étapes et ne demande que ce dont cette application a besoin. Pour Telegram, **Détecter la conversation** trouve l'ID tout seul ; pour ntfy, un sujet secret est généré. Chaque canal choisit ses alertes (sécurité, postes hors ligne, performances), peut être testé avant d'être enregistré et peut être mis en pause. WhatsApp passe par CallMeBot, un service tiers gratuit, car WhatsApp n'a pas d'API officielle gratuite. Les messages sont envoyés dans la langue de l'interface. Les liens et clés restent dans le dossier de configuration utilisateur, avec des permissions privées sous Linux. Les URL de webhook des anciennes versions sont converties automatiquement en canaux. Quand un test échoue, l'application explique le problème en clair : la réponse du service (par exemple `Unknown Webhook`), le code HTTP et une piste pour corriger (lien supprimé, jeton incorrect, pas d'accès Internet, trop de requêtes…). **Tester tous les canaux** affiche le résultat de chaque canal actif. Les logos des applications sont inclus dans Veille-Parc : la console s'affiche de la même façon sans accès Internet (sources dans `ui/public/brands/README.md`).
 
-## Ajouter un client Linux
+## Ajouter un client Windows
 
 L'application admin écoute les rapports clients sur le port TCP `38741` et affiche un code d'association dans **Associer un client**. Le code est créé automatiquement au premier démarrage et conservé dans le dossier de configuration. Dans le pare-feu, n'autorise ce port que depuis le réseau local de confiance. Les rapports HTTP ne sont pas chiffrés : ne pas exposer ce port à Internet ou à un réseau public.
 
-Le client Linux se trouve dans `client-linux/` (voir [son README](client-linux/README.fr.md)). Il envoie CPU, RAM, volumes, état réseau, IP/masque/MAC et temps de démarrage toutes les cinq secondes. Il ne collecte pas de fichiers ni de processus et ne recherche pas de machines sur le réseau. Après 15 secondes sans rapport, l'ordinateur apparaît déconnecté. Un poste hors ligne peut être retiré depuis ses détails (**Retirer ce poste de la liste**) ; il réapparaît s'il renvoie un rapport.
+Le client Windows se trouve dans `client-windows/` (voir [son README](client-windows/README.fr.md)) : double-clique sur `Veille-Parc-Client.exe`, saisis l'adresse IP admin et le code d'association, et il démarre ensuite avec Windows. Le client Linux est dans l'[édition Linux](https://github.com/llenn-4726/Veille-Parc-Linux-Win/tree/main/client-linux). Les deux clients envoient CPU, RAM, volumes, état réseau, IP/masque/MAC et temps de démarrage toutes les cinq secondes. Ils ne collectent pas de fichiers ni de processus et ne recherchent pas de machines sur le réseau. Après 15 secondes sans rapport, l'ordinateur apparaît déconnecté. Un poste hors ligne peut être retiré depuis ses détails (**Retirer ce poste de la liste**) ; il réapparaît s'il renvoie un rapport.
 
 Chaque client est identifié par son nom d'hôte suivi d'un identifiant aléatoire conservé localement : deux PC portant le même nom (salle clonée) apparaissent séparément.
 

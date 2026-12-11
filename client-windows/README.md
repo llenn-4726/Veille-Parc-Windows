@@ -7,7 +7,7 @@ The client reads the PC's resources and sends a report to the admin console ever
 ## Install
 
 1. On the admin computer, open Veille-Parc and sign in. In **Pair a client**, note the admin IP address and copy the pairing code.
-2. On the Windows PC to monitor, download `Veille-Parc-Client.exe` from the [windows-latest release](https://github.com/llenn-4726/Veille-Parc-Linux-Win/releases/tag/windows-latest) and double-click it. No administrator rights are needed.
+2. On the Windows PC to monitor, download `Veille-Parc-Client.exe` from the [latest release](https://github.com/llenn-4726/Veille-Parc-Windows/releases/tag/latest) and double-click it. No administrator rights are needed.
 3. Enter the admin IP address and the pairing code, then click **Save and start**.
 
 The program copies itself to `%LOCALAPPDATA%\Veille-Parc`, starts the agent in the background (no window) and adds it to the Windows session start-up (`HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Run`). After a reboot it resumes without asking again. The window is in French when Windows is in French, in English otherwise.

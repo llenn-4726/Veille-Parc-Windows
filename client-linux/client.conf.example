@@ -1,4 +1,0 @@
-# Copie ce fichier en client.conf puis complète ces deux valeurs.
-server_ip=192.168.1.10
-token=COLLER_LE_CODE_AFFICHE_DANS_VEILLE_PARC
-port=38741

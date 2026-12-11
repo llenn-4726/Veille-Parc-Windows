@@ -1,4 +1,4 @@
-# Veille-Parc
+# Veille-Parc for Windows
 
 <h1 align="center">Mon Projet</h1>
 
@@ -8,16 +8,28 @@
 
 *[Version française](README.fr.md)*
 
-> **Windows version (branch `windows`).** This branch adds the Windows client ([`client-windows/`](client-windows/README.md)) and builds everything on Windows with GitHub Actions. Download the console installer and `Veille-Parc-Client.exe` from the [windows-latest release](https://github.com/llenn-4726/Veille-Parc-Linux-Win/releases/tag/windows-latest). The Linux version on `main` is unchanged.
+> **Windows edition.** This repository contains the admin console packaged for Windows and the Windows client ([`client-windows/`](client-windows/README.md)). Everything is built and tested on Windows by GitHub Actions. The Linux edition is in [Veille-Parc-Linux-Win](https://github.com/llenn-4726/Veille-Parc-Linux-Win), the phone app in [Veille-Parc-Android](https://github.com/llenn-4726/Veille-Parc-Android). All editions use the same protocol: a Windows console can monitor Linux PCs and phones, and the other way round.
 
-Cross-platform desktop application for monitoring the school's computer fleet. It uses a native Tauri 2 window, a JavaScript interface and a Rust backend. The interface is in English by default; French can be selected on the sign-in screen or in **Settings**.
+Desktop application for monitoring the school's computer fleet. It uses a native Tauri 2 window, a JavaScript interface and a Rust backend. The interface is in English by default; French can be selected on the sign-in screen or in **Settings**.
+
+## Install on Windows
+
+Download the files from the [latest release](https://github.com/llenn-4726/Veille-Parc-Windows/releases/tag/latest):
+
+- **Admin computer:** `Veille-Parc_<version>_x64-setup.exe` (or the `.msi`). Windows 10 and 11 already include the WebView2 runtime the console needs.
+- **Each Windows PC to monitor:** `Veille-Parc-Client.exe`, see [the client README](client-windows/README.md).
+
+The files are not code-signed: Windows SmartScreen may show *Windows protected your PC*. Click **More info**, then **Run anyway**.
+
+On the admin computer, allow TCP port 38741 from the local network only. In PowerShell as administrator:
+
+```powershell
+New-NetFirewallRule -DisplayName "Veille-Parc" -Direction Inbound -Protocol TCP -LocalPort 38741 -RemoteAddress LocalSubnet -Action Allow
+```
 
 ## Set up the environment
 
-Install Node.js (with npm) and Rust (`rustup`). Building Tauri also needs the platform's system tools:
-
-- **Windows:** Microsoft C++ Build Tools and the WebView2 Runtime.
-- **Linux:** the Tauri/WebKitGTK development packages for your distribution (for example `webkit2gtk-4.1`, `build-essential`, `curl`, `wget`, `file`, `libxdo-dev`, `libssl-dev`, `librsvg2-dev` and `libayatana-appindicator3-dev` on recent Debian/Ubuntu).
+Install Node.js (with npm), Rust (`rustup`) and the Microsoft C++ Build Tools. The WebView2 runtime is already part of Windows 10 and 11.
 
 ## Run in development mode
 
@@ -36,7 +48,7 @@ To build an installer or a binary for the current system:
 npm run tauri build
 ```
 
-Artifacts are created in `src-tauri/target/release/bundle`. Build separately on Windows and on Linux to get a native package for each system.
+The installers are created in `src-tauri/target/release/bundle/nsis` (`.exe`) and `src-tauri/target/release/bundle/msi` (`.msi`). GitHub Actions does the same on every push to `main` and publishes the files in the `latest` release.
 
 ## Administrator account
 
@@ -61,11 +73,11 @@ The application reads the PC name, operating system, CPU/RAM usage, disk volumes
 - **Performance alerts:** by default, CPU P95 above 85 %, RAM above 90 % or disk above 95 %, or receiver P95 latency above 800 ms for three minutes opens an incident. An HTTP error rate above 2 % for five minutes also raises an alert. Thresholds and durations can be changed in **Notifications**. Returning to normal closes the incident and sends a resolution message if a performance webhook is configured.
 - **Notifications:** in **Notifications**, click the app that should receive the alerts: Discord, Slack, Microsoft Teams, Telegram, WhatsApp, phone push notifications (ntfy) or any HTTPS webhook. A setup dialog shows the steps and asks only for what that app needs. For Telegram, **Detect chat** finds the chat ID by itself; for ntfy, a secret topic is generated. Each channel chooses its alerts (security, offline computers, performance), can be tested before saving and can be paused. WhatsApp goes through CallMeBot, a free third-party service, because WhatsApp has no free official API. Messages are sent in the interface language. Links and keys stay in the user configuration folder, with private permissions on Linux. Webhook URLs from earlier versions are converted into channels automatically. When a test fails, the app shows what went wrong in plain words: the service's own reply (for example `Unknown Webhook`), the HTTP status, and a hint on how to fix it (link deleted, wrong token, no Internet access, rate limit…). **Test all channels** lists the result of every active channel. The app logos are bundled with Veille-Parc, so the console looks the same without Internet access (see `ui/public/brands/README.md` for their sources).
 
-## Add a Linux client
+## Add a Windows client
 
 The admin application listens for client reports on TCP port `38741` and shows a pairing code in **Pair a client**. The code is created automatically on first launch and kept in the configuration folder. In the firewall, allow this port only from the trusted local network. HTTP reports are not encrypted: do not expose this port to the Internet or to a public network.
 
-The Linux client is in `client-linux/` (see [its README](client-linux/README.md)). It sends CPU, RAM, volumes, network status, IP/netmask/MAC and uptime every five seconds. It does not collect files or processes and does not scan the network. After 15 seconds without a report, the computer appears offline. An offline computer can be removed from its details (**Remove this computer from the list**); it reappears if it sends a new report.
+The Windows client is in `client-windows/` (see [its README](client-windows/README.md)): double-click `Veille-Parc-Client.exe`, enter the admin IP address and the pairing code, and it starts with Windows from then on. The Linux client is in the [Linux edition](https://github.com/llenn-4726/Veille-Parc-Linux-Win/tree/main/client-linux). Both clients send CPU, RAM, volumes, network status, IP/netmask/MAC and uptime every five seconds. They do not collect files or processes and do not scan the network. After 15 seconds without a report, the computer appears offline. An offline computer can be removed from its details (**Remove this computer from the list**); it reappears if it sends a new report.
 
 Each client is identified by its host name followed by a random ID stored locally: two PCs with the same name (cloned room) appear separately.
 
