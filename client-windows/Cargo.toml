@@ -1,6 +1,6 @@
 [package]
 name = "veille-parc-client-windows"
-version = "0.4.0"
+version = "0.5.0"
 edition = "2021"
 description = "Veille-Parc client for Windows: sends this PC's measurements to the admin console"
 
@@ -17,9 +17,15 @@ default-net = "0.22"
 uuid = { version = "1", features = ["v4"] }
 sys-locale = "0.3"
 eframe = { version = "0.38", default-features = false, features = ["default_fonts", "glow", "wayland", "x11"] }
+# Reports over HTTPS, with the console's certificate pinned (same TLS stack as the console).
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+sha2 = "0.10"
 
 [target.'cfg(windows)'.dependencies]
 winreg = "0.56"
+
+[dev-dependencies]
+rcgen = { version = "0.13", default-features = false, features = ["crypto", "pem", "ring"] }
 
 [build-dependencies]
 winresource = "0.1"

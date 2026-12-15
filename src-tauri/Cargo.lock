@@ -4236,7 +4236,7 @@ dependencies = [
 
 [[package]]
 name = "veille-parc"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "argon2",
  "default-net",
@@ -4246,6 +4246,7 @@ dependencies = [
  "qrcode",
  "rcgen",
  "reqwest 0.11.27",
+ "ring",
  "rustls 0.23.48",
  "serde",
  "serde_json",

@@ -37,13 +37,14 @@
         <div class="nav-label" data-i18n="nav.workspace">WORKSPACE</div>
         <nav class="nav-menu" data-i18n-aria="nav.main">
           <button class="nav-item active" data-view="overview"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="3.5" width="7" height="7" rx="1.5"/><rect x="13.5" y="3.5" width="7" height="7" rx="1.5"/><rect x="3.5" y="13.5" width="7" height="7" rx="1.5"/><rect x="13.5" y="13.5" width="7" height="7" rx="1.5"/></svg><i data-i18n="nav.overview">Overview</i></button>
+          <button class="nav-item" data-view="kpi"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/></svg><i data-i18n="nav.kpi">Indicators</i></button>
           <button class="nav-item" data-view="devices"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4.5" width="18" height="12" rx="2"/><path d="M8.5 20h7M12 16.5V20"/></svg><i data-i18n="nav.devices">Computers</i> <b id="menuDeviceCount">1</b></button>
           <button class="nav-item" data-view="alerts"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 16.5V11a6 6 0 0 1 12 0v5.5l1.5 2H4.5z"/><path d="M10 20.5a2 2 0 0 0 4 0"/></svg><i data-i18n="nav.alerts">Alerts</i> <b id="menuAlertCount" class="alert-count">0</b></button>
           <button class="nav-item" data-view="tickets"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M14.7 6.3a4 4 0 0 0-5.2 5.2l-6 6a1.4 1.4 0 0 0 2 2l6-6a4 4 0 0 0 5.2-5.2l-2.4 2.4-2.1-.5-.5-2.1z"/></svg><i data-i18n="nav.tickets">Interventions</i> <b id="menuTicketCount" class="ticket-count" hidden>0</b></button>
-          <button class="nav-item" data-view="pairing"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M10 14a4 4 0 0 0 5.66 0l3-3a4 4 0 0 0-5.66-5.66l-1 1"/><path d="M14 10a4 4 0 0 0-5.66 0l-3 3a4 4 0 0 0 5.66 5.66l1-1"/></svg><i data-i18n="nav.pairing">Pair a client</i></button>
-          <button class="nav-item" data-view="audit"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 6h12M8 12h12M8 18h12"/><circle cx="4" cy="6" r=".8"/><circle cx="4" cy="12" r=".8"/><circle cx="4" cy="18" r=".8"/></svg><i data-i18n="nav.audit">Activity log</i></button>
+          <button class="nav-item needs-tech" data-view="pairing"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M10 14a4 4 0 0 0 5.66 0l3-3a4 4 0 0 0-5.66-5.66l-1 1"/><path d="M14 10a4 4 0 0 0-5.66 0l-3 3a4 4 0 0 0 5.66 5.66l1-1"/></svg><i data-i18n="nav.pairing">Pair a client</i></button>
+          <button class="nav-item needs-admin" data-view="audit"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 6h12M8 12h12M8 18h12"/><circle cx="4" cy="6" r=".8"/><circle cx="4" cy="12" r=".8"/><circle cx="4" cy="18" r=".8"/></svg><i data-i18n="nav.audit">Activity log</i></button>
           <button class="nav-item" data-view="performance"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12h4l3-7 4 14 3-7h4"/></svg><i data-i18n="nav.performance">Performance</i></button>
-          <button class="nav-item" data-view="notifications"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M21 4 10.5 14.5"/><path d="M21 4 14.5 21l-4-6.5L4 10.5z"/></svg><i data-i18n="nav.notifications">Notifications</i></button>
+          <button class="nav-item needs-admin" data-view="notifications"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M21 4 10.5 14.5"/><path d="M21 4 14.5 21l-4-6.5L4 10.5z"/></svg><i data-i18n="nav.notifications">Notifications</i></button>
           <button class="nav-item" data-view="settings"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M12 2.5v3M12 18.5v3M2.5 12h3M18.5 12h3M5.3 5.3l2.1 2.1M16.6 16.6l2.1 2.1M5.3 18.7l2.1-2.1M16.6 7.4l2.1-2.1"/></svg><i data-i18n="nav.settings">Settings</i></button>
         </nav>
         <div class="sidebar-account">
@@ -67,6 +68,21 @@
           <div class="device-grid" id="overviewDevices"></div>
           <div class="section-heading alerts-heading"><div><h2 data-i18n="overview.recentAlerts"></h2><p data-i18n="overview.recentAlertsHint"></p></div><button class="link-button" data-goto="alerts" data-i18n="overview.allAlerts"></button></div>
           <div class="alert-list" id="overviewAlerts"></div>
+        </section>
+
+        <section class="view" id="view-kpi">
+          <div class="view-intro"><div><h2 data-i18n="kpi.title"></h2><p data-i18n="kpi.subtitle"></p></div>
+            <div class="list-controls">
+              <select id="kpiDays" class="language-select period-select" data-i18n-aria="kpi.periodLabel">
+                <option value="7" data-i18n="kpi.days7"></option><option value="30" selected data-i18n="kpi.days30"></option><option value="90" data-i18n="kpi.days90"></option>
+              </select>
+            </div>
+          </div>
+          <div class="kpi-grid" id="kpiTiles"></div>
+          <p class="retention-note" id="kpiPeriodNote"></p>
+          <h3 class="table-heading" data-i18n="kpi.slaTitle"></h3>
+          <p class="settings-help" data-i18n="kpi.slaHelp"></p>
+          <div class="table-wrap"><table class="data-table"><thead><tr><th data-i18n="inventory.location"></th><th data-i18n="kpi.devices"></th><th data-i18n="kpi.availability"></th><th data-i18n="kpi.target"></th><th data-i18n="kpi.outagesHead"></th><th data-i18n="kpi.mttrShort"></th><th data-i18n="kpi.late"></th><th data-i18n="kpi.status"></th><th></th></tr></thead><tbody id="slaRows"></tbody></table></div>
         </section>
 
         <section class="view" id="view-devices">
@@ -118,8 +134,23 @@
             <div class="pairing-step"><span>2</span><div><h3 data-i18n="pairing.step2"></h3><p data-i18n="pairing.step2Hint"></p><div class="token-row"><code id="token"></code><button id="copyToken" type="button" data-i18n="pairing.copy"></button></div></div></div>
             <div class="pairing-step"><span>3</span><div><h3 data-i18n="pairing.step3"></h3><p data-i18n="pairing.step3Hint"></p></div></div>
           </div>
+          <div class="settings-card secure-reports" id="secureReports" hidden>
+            <div class="mobile-head">
+              <span class="stat-icon ok"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg></span>
+              <div><h3 data-i18n="secure.title"></h3><p class="settings-help" data-i18n="secure.help"></p></div>
+              <span id="secureState" class="event-pill"></span>
+            </div>
+            <div class="mobile-fields">
+              <div><div class="metric-label" data-i18n="secure.port"></div><div id="securePort" class="address-list"></div></div>
+              <div><div class="metric-label" data-i18n="secure.checkCode"></div><div class="token-row"><code id="secureCheckCode"></code><button id="copyCheckCode" type="button" data-i18n="pairing.copy"></button></div></div>
+              <div><div class="metric-label" data-i18n="mobile.fingerprint"></div><code id="secureFingerprint" class="fingerprint"></code></div>
+            </div>
+            <p id="securePlain" class="settings-help"></p>
+            <label class="remote-toggle needs-admin" id="secureRequireBox"><input type="checkbox" id="secureRequire" /><span><strong data-i18n="secure.require"></strong><small data-i18n="secure.requireHint"></small></span></label>
+            <p id="secureStatus" class="channel-status" role="status"></p>
+          </div>
           <div class="security-note"><strong data-i18n="pairing.lanOnly"></strong><p data-i18n="pairing.lanOnlyHint"></p></div>
-          <div class="settings-card mobile-card">
+          <div class="settings-card mobile-card needs-admin">
             <div class="mobile-head">
               <span class="stat-icon ok"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="7" y="3" width="10" height="18" rx="2"/><path d="M11 18h2"/></svg></span>
               <div><h3 data-i18n="mobile.title"></h3><p class="settings-help" data-i18n="mobile.subtitle"></p></div>
@@ -128,8 +159,14 @@
             <div id="mobileDetails" hidden>
               <div class="mobile-fields">
                 <div><div class="metric-label" data-i18n="mobile.address"></div><div id="mobileAddress" class="address-list"></div></div>
-                <div><div class="metric-label" data-i18n="mobile.code"></div><div class="token-row"><code id="mobileToken"></code><button id="copyMobileToken" type="button" data-i18n="pairing.copy"></button></div></div>
               </div>
+              <div class="phones-head">
+                <div><div class="metric-label" data-i18n="phones.title"></div><p class="settings-help" data-i18n="phones.help"></p></div>
+                <button class="primary-button" id="addPhone" type="button" data-i18n="phones.add"></button>
+              </div>
+              <div class="table-wrap"><table class="data-table phones-table"><thead><tr><th data-i18n="phones.name"></th><th data-i18n="phones.added"></th><th data-i18n="phones.lastUsed"></th><th data-i18n="phones.expires"></th><th></th></tr></thead><tbody id="phoneRows"></tbody></table></div>
+              <p id="phonesSharedHint" class="settings-help" data-i18n="phones.sharedHint" hidden></p>
+              <p id="phonesStatus" class="channel-status" role="status"></p>
               <p class="settings-help" data-i18n="mobile.codeHint"></p>
               <div class="mobile-secure">
                 <div id="mobileTlsFields" class="mobile-fields">
@@ -140,14 +177,39 @@
                 <label class="remote-toggle"><input type="checkbox" id="mobileRemote" /><span><strong data-i18n="mobile.remote"></strong><small id="mobileRemoteHint"></small></span></label>
               </div>
             </div>
-            <div class="settings-actions"><button id="mobileToggle" class="primary-button" type="button"></button><button id="mobileRegenerate" class="secondary-button" type="button" data-i18n="mobile.regenerate" hidden></button><span id="mobileStatus" role="status"></span></div>
+            <div class="settings-actions"><button id="mobileToggle" class="primary-button" type="button"></button><span id="mobileStatus" role="status"></span></div>
           </div>
         </section>
 
         <section class="view" id="view-audit">
-          <div class="view-intro"><div><h2 data-i18n="audit.title"></h2><p data-i18n="audit.subtitle"></p></div><button class="secondary-button" id="refreshAudit" type="button" data-i18n="audit.refresh"></button></div>
-          <div class="table-wrap"><table class="data-table"><thead><tr><th data-i18n="audit.date"></th><th data-i18n="audit.event"></th><th data-i18n="audit.source"></th><th data-i18n="audit.ip"></th><th data-i18n="audit.detail"></th></tr></thead><tbody id="auditRows"><tr><td colspan="5" class="table-empty" data-i18n="audit.loading"></td></tr></tbody></table></div>
-          <p class="retention-note" data-i18n="audit.retention"></p>
+          <div class="view-intro"><div><h2 data-i18n="audit.title"></h2><p data-i18n="audit.subtitle"></p></div>
+            <div class="list-controls">
+              <button class="secondary-button" id="exportAudit" type="button" data-i18n="audit.export"></button>
+              <button class="secondary-button" id="refreshAudit" type="button" data-i18n="audit.refresh"></button>
+            </div>
+          </div>
+          <div class="audit-filters">
+            <select id="auditPeriod" class="language-select period-select" data-i18n-aria="audit.period">
+              <option value="1" data-i18n="audit.period1"></option><option value="7" data-i18n="audit.period7" selected></option>
+              <option value="30" data-i18n="audit.period30"></option><option value="90" data-i18n="audit.period90"></option><option value="0" data-i18n="audit.periodAll"></option>
+            </select>
+            <select id="auditCategory" class="language-select period-select" data-i18n-aria="audit.category">
+              <option value="all" data-i18n="audit.category.all"></option><option value="security" data-i18n="audit.category.security"></option>
+              <option value="devices" data-i18n="audit.category.devices"></option><option value="alerts" data-i18n="audit.category.alerts"></option>
+              <option value="tickets" data-i18n="audit.category.tickets"></option><option value="system" data-i18n="audit.category.system"></option>
+            </select>
+            <input id="auditSearch" class="search-input" type="search" data-i18n-placeholder="audit.search" data-i18n-aria="audit.search" />
+            <span id="auditCount" class="audit-count" role="status"></span>
+          </div>
+          <div class="table-wrap"><table class="data-table"><thead><tr><th data-i18n="audit.date"></th><th data-i18n="audit.event"></th><th data-i18n="audit.user"></th><th data-i18n="audit.source"></th><th data-i18n="audit.ip"></th><th data-i18n="audit.detail"></th></tr></thead><tbody id="auditRows"><tr><td colspan="6" class="table-empty" data-i18n="audit.loading"></td></tr></tbody></table></div>
+          <div class="retention-row">
+            <label class="setting-field"><span data-i18n="audit.retentionLabel"></span>
+              <select id="auditRetention">
+                <option value="30" data-i18n="audit.days30"></option><option value="90" data-i18n="audit.days90"></option><option value="180" data-i18n="audit.days180"></option>
+                <option value="365" data-i18n="audit.days365"></option><option value="730" data-i18n="audit.days730"></option>
+              </select></label>
+            <p id="auditRetentionNote" class="retention-note"></p>
+          </div>
         </section>
 
         <section class="view" id="view-performance">
@@ -197,17 +259,21 @@
 
         <section class="view" id="view-settings">
           <div class="view-intro"><div><h2 data-i18n="settings.title"></h2><p data-i18n="settings.subtitle"></p></div></div>
+          <div id="gateNotice" class="security-note gate-notice" role="alert" hidden><strong id="gateTitle"></strong><p id="gateText"></p></div>
           <div class="settings-card">
             <h3 data-i18n="settings.languageTitle"></h3>
             <p class="settings-help" data-i18n="settings.languageHelp"></p>
             <select class="language-select settings-select" data-i18n-aria="language.label"></select>
 
+            <div class="gate-hide">
             <h3 data-i18n="appearance.title"></h3>
             <p class="settings-help" data-i18n="appearance.help"></p>
             <div class="appearance-row" id="themeChoices" role="radiogroup" data-i18n-aria="appearance.themeLabel"></div>
             <div class="appearance-row" id="accentChoices" role="radiogroup" data-i18n-aria="appearance.accentLabel"></div>
             <p id="appearanceStatus" class="channel-status status-error" role="status"></p>
+            </div>
 
+            <div class="needs-admin gate-hide">
             <h3 data-i18n="settings.lockTitle"></h3>
             <p class="settings-help" data-i18n="settings.lockHelp"></p>
             <form id="lockForm" class="inline-form">
@@ -215,6 +281,7 @@
               <button class="secondary-button" type="submit" data-i18n="settings.lockSave"></button>
               <span id="lockStatus" role="status"></span>
             </form>
+            </div>
 
             <h3 data-i18n="settings.accountTitle"></h3>
             <p class="settings-help" id="accountHelp"></p>
@@ -227,6 +294,7 @@
               <div class="settings-actions"><button class="primary-button" type="submit" data-i18n="settings.changePassword"></button><button class="secondary-button" id="signOutButton" type="button" data-i18n="settings.signOut"></button><span id="passwordStatus" role="status"></span></div>
             </form>
 
+            <div id="tfaSection">
             <h3 data-i18n="tfa.title"></h3>
             <p class="settings-help" data-i18n="tfa.help"></p>
             <p id="tfaState" class="tfa-state"></p>
@@ -264,6 +332,45 @@
               </form>
             </div>
             <p id="tfaStatus" class="channel-status" role="status"></p>
+            </div>
+          </div>
+          <div class="settings-card users-card needs-admin gate-hide">
+            <div class="users-head">
+              <div><h3 data-i18n="users.title"></h3><p class="settings-help" data-i18n="users.help"></p></div>
+              <button class="primary-button" id="addUser" type="button" data-i18n="users.add"></button>
+            </div>
+            <div class="table-wrap"><table class="data-table users-table"><thead><tr><th data-i18n="users.name"></th><th data-i18n="users.role"></th><th data-i18n="users.lastLogin"></th><th data-i18n="users.state"></th><th></th></tr></thead><tbody id="usersRows"></tbody></table></div>
+            <p class="settings-help roles-help" data-i18n="users.rolesHelp"></p>
+            <h3 data-i18n="policy.title"></h3>
+            <p class="settings-help" data-i18n="policy.help"></p>
+            <form id="policyForm" autocomplete="off">
+              <label class="setting-field policy-length"><span data-i18n="policy.minLength"></span><input id="policyMinLength" type="number" min="10" max="64" required /></label>
+              <label class="remote-toggle"><input type="checkbox" id="policyTwoFactor" /><span><strong data-i18n="policy.requireTwoFactor"></strong><small data-i18n="policy.requireTwoFactorHint"></small></span></label>
+              <div class="settings-actions"><button class="secondary-button" type="submit" data-i18n="policy.save"></button></div>
+            </form>
+            <p id="usersStatus" class="channel-status" role="status"></p>
+          </div>
+          <div class="settings-card backup-card needs-admin gate-hide">
+            <h3 data-i18n="backup.title"></h3>
+            <p class="settings-help" data-i18n="backup.help"></p>
+            <form id="backupForm" autocomplete="off">
+              <div class="settings-grid">
+                <label class="setting-field"><span data-i18n="backup.password"></span><input id="backupPassword" type="password" autocomplete="new-password" required /></label>
+                <label class="setting-field"><span data-i18n="backup.confirm"></span><input id="backupConfirm" type="password" autocomplete="new-password" required /></label>
+              </div>
+              <div class="settings-actions"><button class="primary-button" type="submit" data-i18n="backup.create"></button></div>
+            </form>
+            <h3 data-i18n="backup.restoreTitle"></h3>
+            <p class="settings-help" data-i18n="backup.restoreHelp"></p>
+            <form id="restoreForm" autocomplete="off">
+              <div class="settings-grid">
+                <label class="setting-field"><span data-i18n="backup.file"></span><input id="restoreFile" type="file" accept=".vpbackup" required /></label>
+                <label class="setting-field"><span data-i18n="backup.password"></span><input id="restorePassword" type="password" autocomplete="off" required /></label>
+                <label class="setting-field"><span data-i18n="backup.currentPassword"></span><input id="restoreCurrent" type="password" autocomplete="current-password" required /></label>
+              </div>
+              <div class="settings-actions"><button class="secondary-button danger-button" type="submit" data-i18n="backup.restore"></button></div>
+            </form>
+            <p id="backupStatus" class="channel-status" role="status"></p>
           </div>
         </section>
         <footer data-i18n="footer"></footer>
@@ -307,6 +414,75 @@
         <div class="settings-actions">
           <button class="primary-button" type="submit" data-i18n="maintenance.start"></button>
           <button class="secondary-button" type="button" id="maintenanceCancel" data-i18n="channel.cancel"></button>
+        </div>
+      </form>
+    </dialog>
+
+    <!-- New phone: name and expiry, then its code and QR code, shown once. -->
+    <dialog id="phoneDialog" class="channel-dialog small-dialog">
+      <form id="phoneForm" autocomplete="off">
+        <div class="channel-dialog-head"><h3 data-i18n="phones.addTitle"></h3></div>
+        <label class="setting-field"><span data-i18n="phones.name"></span><input id="phoneName" maxlength="40" required data-i18n-placeholder="phones.nameHint" /></label>
+        <label class="setting-field"><span data-i18n="phones.validity"></span>
+          <select id="phoneDays"><option value="30" data-i18n="phones.days30"></option><option value="90" data-i18n="phones.days90"></option><option value="365" data-i18n="phones.days365"></option><option value="0" data-i18n="phones.noExpiry"></option></select></label>
+        <label class="setting-field" id="phoneHostField"><span data-i18n="phones.host"></span><select id="phoneHost"></select></label>
+        <p id="phoneDialogStatus" class="channel-status status-error" role="status"></p>
+        <div class="settings-actions">
+          <button class="primary-button" type="submit" data-i18n="phones.create"></button>
+          <button class="secondary-button" type="button" id="phoneCancel" data-i18n="channel.cancel"></button>
+        </div>
+      </form>
+      <div id="phoneResult" hidden>
+        <div class="channel-dialog-head"><h3 id="phoneResultTitle"></h3></div>
+        <div class="phone-pairing">
+          <div id="phoneQr" class="tfa-qr" role="img" data-i18n-aria="phones.qrLabel"></div>
+          <ol>
+            <li data-i18n="phones.step1"></li>
+            <li data-i18n="phones.step2"></li>
+            <li data-i18n="phones.step3"></li>
+          </ol>
+        </div>
+        <div class="metric-label" data-i18n="phones.code"></div>
+        <code id="phoneCode" class="phone-code"></code>
+        <label class="setting-field"><span data-i18n="phones.link"></span><input id="phoneLink" class="mono-input" readonly /></label>
+        <p class="tfa-warning" data-i18n="phones.once"></p>
+        <div class="settings-actions">
+          <button class="secondary-button" type="button" id="phoneCopyLink" data-i18n="phones.copyLink"></button>
+          <button class="primary-button" type="button" id="phoneDone" data-i18n="phones.done"></button>
+        </div>
+      </div>
+    </dialog>
+
+    <!-- New account, or temporary password of an existing one. -->
+    <dialog id="userDialog" class="channel-dialog small-dialog">
+      <form id="userForm" autocomplete="off">
+        <div class="channel-dialog-head"><h3 id="userDialogTitle"></h3></div>
+        <label class="setting-field"><span data-i18n="auth.username"></span><input id="userName" maxlength="32" required /></label>
+        <label class="setting-field" id="userRoleField"><span data-i18n="users.role"></span>
+          <select id="userRole"><option value="viewer" data-i18n="role.viewer"></option><option value="technician" data-i18n="role.technician"></option><option value="admin" data-i18n="role.admin"></option></select></label>
+        <label class="setting-field"><span data-i18n="users.temporaryPassword"></span><input id="userPassword" class="mono-input" maxlength="128" required /></label>
+        <div class="password-tools"><button class="secondary-button compact-button" type="button" id="userGenerate" data-i18n="users.generate"></button><button class="secondary-button compact-button" type="button" id="userCopy" data-i18n="users.copy"></button></div>
+        <p class="settings-help" data-i18n="users.temporaryHelp"></p>
+        <p id="userDialogStatus" class="channel-status status-error" role="status"></p>
+        <div class="settings-actions">
+          <button class="primary-button" type="submit" data-i18n="users.save"></button>
+          <button class="secondary-button" type="button" id="userCancel" data-i18n="channel.cancel"></button>
+        </div>
+      </form>
+    </dialog>
+
+    <!-- Service level targets of a location. -->
+    <dialog id="slaDialog" class="channel-dialog small-dialog">
+      <form id="slaForm" autocomplete="off">
+        <div class="channel-dialog-head"><h3 id="slaTitle"></h3></div>
+        <p class="settings-help" data-i18n="kpi.targetHelp"></p>
+        <label class="setting-field"><span data-i18n="kpi.targetAvailability"></span><input id="slaAvailability" type="number" min="50" max="100" step="0.01" required /></label>
+        <label class="setting-field"><span data-i18n="kpi.targetRestore"></span><input id="slaRestore" type="number" min="0.25" max="720" step="0.25" required /></label>
+        <p id="slaStatus" class="channel-status status-error" role="status"></p>
+        <div class="settings-actions">
+          <button class="primary-button" type="submit" data-i18n="kpi.saveTarget"></button>
+          <button class="secondary-button" type="button" id="slaRemove" data-i18n="kpi.removeTarget"></button>
+          <button class="secondary-button" type="button" id="slaCancel" data-i18n="channel.cancel"></button>
         </div>
       </form>
     </dialog>

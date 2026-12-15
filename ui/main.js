@@ -6,6 +6,11 @@ import { setupMaintenance } from './maintenance.js';
 import { setupAgents } from './agents.js';
 import { setupTwoFactor } from './two-factor.js';
 import { setupTickets } from './tickets.js';
+import { setupKpi } from './kpi.js';
+import { setupUsers } from './users.js';
+import { setupAudit } from './audit.js';
+import { setupBackup } from './backup.js';
+import { setupPhones } from './phones.js';
 import { setupExport, csvDate } from './csv-export.js';
 import { setupChannels } from './channels.js';
 import { t, setLanguage, getLanguage, languages, locale, translateMessage, translateDetail, applyTranslations } from './i18n.js';
@@ -18,6 +23,10 @@ let clients = [];
 let incidents = [];
 let auth = { accountExists: false, authenticated: false, username: null, language: 'en', autoLockMinutes: 15 };
 let currentView = 'overview';
+const ROLE_RANK = { viewer: 0, technician: 1, admin: 2 };
+/** Signed in with nothing left to do first (new password, two-factor setup). */
+const ready = () => auth.authenticated && !auth.pending;
+const hasRole = (role) => (ROLE_RANK[auth.role] ?? -1) >= ROLE_RANK[role];
 // CPU/RAM history for the mini chart: this PC is sampled here, clients on the Rust side.
 const HISTORY_SECONDS = 30 * 60;
 const localHistory = [];
@@ -69,7 +78,7 @@ async function changeLanguage(code) {
 function refreshDynamicText() {
   $('#pageTitle').textContent = t(titles[currentView] || titles.overview);
   if (!auth.authenticated) renderAuth();
-  else { inventory.fillFilters(); renderAccount(); render(); incidentsUi.render(); ticketsUi.render(); if (notificationSettings) channelsUi.renderList(); if (currentView === 'audit') refreshAudit(); if (currentView === 'performance') refreshPerformance(); }
+  else { applyRole(); usersUi.render(); inventory.fillFilters(); renderAccount(); render(); incidentsUi.render(); ticketsUi.render(); if (notificationSettings) channelsUi.renderList(); auditUi.render(); renderReportSecurity(); if (currentView === 'performance') refreshPerformance(); kpiUi.render(); }
 }
 
 // ---------- Admin account ----------
@@ -83,9 +92,9 @@ function renderAuth(message = '') {
   $('#authRule').hidden = !creating;
   $('#authForgotten').hidden = creating;
   $('#authConfirm').required = creating;
-  // With two-factor authentication, the code is asked with the password.
+  $('#authRule').textContent = t('auth.passwordRule', { count: auth.minPasswordLength || 12 });
+  // Shown once the console answers that this account needs a code (or after a session with one).
   $('#authCodeField').hidden = creating || !auth.twoFactor;
-  $('#authCode').required = !creating && Boolean(auth.twoFactor);
   $('#authPassword').autocomplete = creating ? 'new-password' : 'current-password';
   if (message) $('#authStatus').textContent = message;
 }
@@ -105,13 +114,34 @@ function renderAccount() {
   twoFactor.render();
   appearance.render();
 }
+/** Hides what the role cannot use, and everything but Settings while a first step is required. */
+function applyRole() {
+  document.body.dataset.role = auth.role || 'viewer';
+  document.body.classList.toggle('gated', Boolean(auth.pending));
+  $('#gateNotice').hidden = !auth.pending;
+  $('#tfaSection').hidden = auth.pending === 'auth.mustChangePassword';
+  if (auth.pending) {
+    const key = auth.pending === 'auth.twoFactorRequired' ? 'gate.twoFactor' : 'gate.password';
+    $('#gateTitle').textContent = t(`${key}Title`);
+    $('#gateText').textContent = t(`${key}Text`, { count: auth.minPasswordLength });
+  }
+}
 async function openConsole() {
   auth = await invoke('get_auth_status');
   applyAppearance(auth);
   document.body.classList.remove('locked');
+  applyRole();
   renderAccount();
+  if (auth.pending) { showView('settings'); return; }
   showView(currentView);
-  refreshLocal(); refreshClients(); loadToken(); incidentsUi.refresh(); ticketsUi.load(); agents.load().then(render);
+  refreshLocal(); refreshClients(); loadToken(); incidentsUi.refresh(); ticketsUi.load(); agents.load().then(render); usersUi.load();
+}
+/** After a new password or a two-factor setup: opens the console once nothing else is required. */
+async function refreshAuth() {
+  const wasPending = auth.pending;
+  auth = await invoke('get_auth_status');
+  applyRole();
+  if (wasPending && !auth.pending) await openConsole();
 }
 async function submitAuth(event) {
   event.preventDefault();
@@ -158,6 +188,7 @@ async function changePassword(event) {
     await call('change_password', { currentPassword, newPassword });
     event.target.reset();
     setStatus('#passwordStatus', t('settings.passwordChanged'));
+    await refreshAuth();
   } catch (error) { setStatus('#passwordStatus', errorText(error), true); }
 }
 let toastTimer = null;
@@ -247,7 +278,7 @@ function visibleDevices(devices = allDevices()) {
   return devices.filter((device) => (!query || matches(device)) && inventory.matches(device.id));
 }
 function render() {
-  if (!auth.authenticated) return;
+  if (!ready()) return;
   const latestAgents = agents.evaluate(allDevices());
   const notice = agents.noticeText(latestAgents);
   $('#agentNotice').textContent = notice; $('#agentNotice').hidden = !notice;
@@ -274,28 +305,57 @@ async function refreshHistories() {
   await Promise.all(ids.map(async (id) => { try { histories.set(id, await call('get_device_history', { deviceId: id, minutes: 30 })); } catch { histories.delete(id); } }));
 }
 async function refreshLocal() {
-  if (!auth.authenticated) return;
+  if (!ready()) return;
   try { localMetrics = await call('get_local_metrics'); recordLocalHistory(localMetrics); $('#error').hidden = true; render(); }
   catch (error) { if (auth.authenticated) showError(t('error.readAdmin', { error: errorText(error) })); }
 }
 async function refreshClients() {
-  if (!auth.authenticated) return;
+  if (!ready()) return;
   try { clients = await call('get_clients'); incidents = await call('get_active_incidents'); await inventory.load(); await maintenanceUi.load(); await refreshHistories(); render(); }
   catch (error) { if (auth.authenticated) showError(t('error.readClients', { error: errorText(error) })); }
 }
-async function loadToken() { try { $('#token').textContent = await call('get_pairing_token'); } catch { $('#token').textContent = t('pairing.unavailable'); } loadMobileAccess(); }
+async function loadToken() {
+  if (!hasRole('technician')) return;
+  try { $('#token').textContent = await call('get_pairing_token'); } catch { $('#token').textContent = t('pairing.unavailable'); }
+  loadReportSecurity();
+  if (hasRole('admin')) loadMobileAccess();
+}
+let reportSecurity = null;
+async function loadReportSecurity() {
+  try { reportSecurity = await call('get_report_security'); } catch { reportSecurity = null; }
+  renderReportSecurity();
+}
+function renderReportSecurity() {
+  const security = reportSecurity;
+  $('#secureReports').hidden = !security?.tlsPort;
+  if (!security?.tlsPort) return;
+  $('#secureState').textContent = security.requireHttps ? t('secure.required') : t('secure.optional');
+  $('#secureState').classList.toggle('event-muted', !security.requireHttps);
+  $('#securePort').textContent = `TCP ${security.tlsPort}`;
+  $('#secureCheckCode').textContent = security.checkCode;
+  // Four lines of eight bytes, like the phone section.
+  $('#secureFingerprint').textContent = security.fingerprint.split(':').reduce((lines, byte, index) => { if (index % 8 === 0) lines.push([]); lines[lines.length - 1].push(byte); return lines; }, []).map((line) => line.join(':')).join('\n');
+  $('#securePlain').textContent = security.plainHttpClients ? t('secure.plainCount', { count: security.plainHttpClients }) : t('secure.allHttps');
+  $('#securePlain').classList.toggle('status-error', Boolean(security.plainHttpClients) && security.requireHttps);
+  $('#secureRequire').checked = security.requireHttps;
+}
+async function toggleHttpsReports(event) {
+  const required = event.target.checked;
+  if (required && reportSecurity?.plainHttpClients && !window.confirm(t('secure.requireConfirm', { count: reportSecurity.plainHttpClients }))) { event.target.checked = false; return; }
+  try { await call('set_https_reports', { required }); $('#secureStatus').textContent = required ? t('secure.requiredDone') : t('secure.optionalDone'); await loadReportSecurity(); }
+  catch (error) { event.target.checked = !required; $('#secureStatus').textContent = errorText(error); }
+}
 let mobileAccess = null;
 function renderMobileAccess() {
   if (!mobileAccess) return;
-  const { enabled, token, port } = mobileAccess;
+  const { enabled, port } = mobileAccess;
   $('#mobileState').textContent = enabled ? t('mobile.on') : t('mobile.off');
   $('#mobileState').classList.toggle('event-muted', !enabled);
   $('#mobileDetails').hidden = !enabled;
-  $('#mobileRegenerate').hidden = !enabled;
   $('#mobileToggle').textContent = enabled ? t('mobile.disable') : t('mobile.enable');
   $('#mobileToggle').className = enabled ? 'secondary-button' : 'primary-button';
-  $('#mobileToken').textContent = token;
   const addresses = (localMetrics?.network.interfaces || []).filter((entry) => entry.ip.includes('.'));
+  phonesUi.render(mobileAccess, [...new Set(addresses.map((entry) => entry.ip))]);
   const chips = (format) => (addresses.length ? addresses.map((entry) => `<span class="address-chip">${escapeHtml(format(entry.ip))}</span>`).join('') : `<span class="address-chip">${t('pairing.noIpv4')}</span>`);
   $('#mobileAddress').innerHTML = chips((ip) => `${ip}:${port}`);
   // HTTPS endpoint: shown only once it is listening. The fingerprint is split in two lines of 16 bytes.
@@ -323,11 +383,6 @@ async function setMobileRemote(event) {
   try { await call('set_mobile_remote', { allowed }); $('#mobileStatus').textContent = allowed ? t('mobile.remoteEnabled') : t('mobile.remoteDisabled'); await loadMobileAccess(); }
   catch (error) { event.target.checked = !allowed; $('#mobileStatus').textContent = errorText(error); }
 }
-async function regenerateMobileToken() {
-  if (!window.confirm(t('mobile.regenerateConfirm'))) return;
-  try { mobileAccess.token = await call('regenerate_mobile_token'); renderMobileAccess(); $('#mobileStatus').textContent = t('mobile.regenerated'); }
-  catch (error) { $('#mobileStatus').textContent = errorText(error); }
-}
 async function forgetClient(deviceId) {
   if (!window.confirm(t('device.forgetConfirm'))) return;
   try { await call('forget_client', { deviceId }); expanded.delete(deviceId); await refreshClients(); }
@@ -336,16 +391,6 @@ async function forgetClient(deviceId) {
 
 // ---------- Activity log and performance ----------
 
-async function refreshAudit() {
-  try {
-    const events = await call('get_audit_events', { limit: 500 });
-    $('#auditRows').innerHTML = events.length ? events.map((event) => {
-      const danger = /failed|anomaly/.test(event.eventType);
-      const label = t(`event.${event.eventType}`);
-      return `<tr><td>${escapeHtml(localDate(event.timestamp))}</td><td><span class="event-pill ${danger ? 'event-danger' : ''}">${escapeHtml(label.startsWith('event.') ? event.eventType : label)}</span></td><td>${escapeHtml(event.deviceName || event.deviceId || '—')}</td><td>${escapeHtml(event.sourceIp || '—')}</td><td>${escapeHtml(translateDetail(event.details))}</td></tr>`;
-    }).join('') : `<tr><td colspan="5" class="table-empty">${t('audit.empty')}</td></tr>`;
-  } catch (error) { $('#auditRows').innerHTML = `<tr><td colspan="5" class="table-empty">${escapeHtml(t('audit.unavailable', { error: errorText(error) }))}</td></tr>`; }
-}
 async function refreshPerformance() {
   try {
     const [result, history, serverHistory, recentRequests] = await Promise.all([call('get_performance_overview'), call('get_performance_history', { limit: 200 }), call('get_server_performance_history', { limit: 200 }), call('get_recent_requests', { limit: 100 })]);
@@ -367,11 +412,16 @@ async function refreshPerformance() {
 const inventory = setupInventory({ call, $, escapeHtml, onChange: () => { render(); incidentsUi.render(); ticketsUi.render(); } });
 const maintenanceUi = setupMaintenance({ call, $, escapeHtml, toast, onChange: () => { render(); incidentsUi.refresh(); } });
 const ticketsUi = setupTickets({ call, $, escapeHtml, inventory, toast, devices: () => allDevices().map((device) => ({ id: device.id, name: device.metrics.hostName })), onChange: () => { render(); incidentsUi.render(); } });
+const kpiUi = setupKpi({ call, $, escapeHtml, toast });
 const incidentsUi = setupIncidents({ call, $, escapeHtml, inventory, ticketsFor: (recordId) => ticketsUi.forIncident(recordId) });
 const exporter = setupExport({ call, toast });
 const agents = setupAgents({ call, escapeHtml });
 const appearance = setupAppearance({ call, $, escapeHtml });
-const twoFactor = setupTwoFactor({ call, $, escapeHtml, getAuth: () => auth, refreshAuth: async () => { auth = await invoke('get_auth_status'); twoFactor.render(); } });
+const twoFactor = setupTwoFactor({ call, $, escapeHtml, getAuth: () => auth, refreshAuth: async () => { await refreshAuth(); twoFactor.render(); } });
+const usersUi = setupUsers({ call, $, escapeHtml, toast, getAuth: () => auth });
+const auditUi = setupAudit({ call, $, escapeHtml, exporter, toast });
+setupBackup({ call, $ });
+const phonesUi = setupPhones({ call, $, escapeHtml, reload: () => loadMobileAccess() });
 let notificationSettings = null;
 const channelsUi = setupChannels({
   call,
@@ -457,18 +507,24 @@ $('#exportTickets').addEventListener('click', exportTickets);
 
 // ---------- Navigation and start-up ----------
 
-const titles = { overview: 'nav.overview', devices: 'nav.devices', alerts: 'alerts.title', tickets: 'tickets.title', pairing: 'nav.pairing', audit: 'audit.title', performance: 'nav.performance', notifications: 'nav.notifications', settings: 'nav.settings' };
+const titles = { overview: 'nav.overview', kpi: 'kpi.title', devices: 'nav.devices', alerts: 'alerts.title', tickets: 'tickets.title', pairing: 'nav.pairing', audit: 'audit.title', performance: 'nav.performance', notifications: 'nav.notifications', settings: 'nav.settings' };
 function showView(name) {
+  const item = document.querySelector(`.nav-item[data-view="${name}"]`);
+  const allowed = !item || (!item.classList.contains('needs-admin') || hasRole('admin')) && (!item.classList.contains('needs-tech') || hasRole('technician'));
+  if (auth.pending) name = 'settings';
+  else if (!allowed) name = 'overview';
   currentView = titles[name] ? name : 'overview';
   document.querySelectorAll('.view').forEach((view) => view.classList.toggle('active', view.id === `view-${currentView}`));
   document.querySelectorAll('.nav-item').forEach((item) => item.classList.toggle('active', item.dataset.view === currentView));
   $('#pageTitle').textContent = t(titles[currentView]);
-  if (currentView === 'audit') refreshAudit();
+  if (currentView === 'audit') auditUi.refresh();
   if (currentView === 'performance') refreshPerformance();
   if (currentView === 'notifications') loadNotificationSettings();
   if (currentView === 'pairing') loadToken();
   if (currentView === 'alerts') incidentsUi.refresh();
   if (currentView === 'tickets') ticketsUi.load();
+  if (currentView === 'kpi') kpiUi.refresh();
+  if (currentView === 'settings') usersUi.load();
 }
 function toggleDevice(id) { expanded.has(id) ? expanded.delete(id) : expanded.add(id); render(); refreshHistories().then(render); }
 
@@ -493,20 +549,17 @@ document.querySelectorAll('.device-grid').forEach((grid) => grid.addEventListene
 }));
 document.querySelectorAll('.language-select:not(.period-select)').forEach((select) => select.addEventListener('change', () => changeLanguage(select.value)));
 $('#search').addEventListener('input', render);
+$('#secureRequire').addEventListener('change', toggleHttpsReports);
+$('#copyCheckCode').addEventListener('click', () => navigator.clipboard.writeText(reportSecurity?.checkCode || '').catch(() => {}));
 $('#copyToken').addEventListener('click', async () => {
   try { await navigator.clipboard.writeText($('#token').textContent); $('#copyToken').textContent = t('pairing.copied'); setTimeout(() => ($('#copyToken').textContent = t('pairing.copy')), 1500); }
   catch { $('#copyToken').textContent = t('pairing.selectCode'); }
 });
 $('#mobileToggle').addEventListener('click', toggleMobileAccess);
-$('#mobileRegenerate').addEventListener('click', regenerateMobileToken);
 $('#mobileRemote').addEventListener('change', setMobileRemote);
 $('#copyMobileFingerprint').addEventListener('click', async () => {
   try { await navigator.clipboard.writeText(mobileAccess?.fingerprint || ''); $('#copyMobileFingerprint').textContent = t('pairing.copied'); setTimeout(() => ($('#copyMobileFingerprint').textContent = t('mobile.copyFingerprint')), 1500); }
   catch { $('#copyMobileFingerprint').textContent = t('pairing.selectCode'); }
-});
-$('#copyMobileToken').addEventListener('click', async () => {
-  try { await navigator.clipboard.writeText($('#mobileToken').textContent); $('#copyMobileToken').textContent = t('pairing.copied'); setTimeout(() => ($('#copyMobileToken').textContent = t('pairing.copy')), 1500); }
-  catch { $('#copyMobileToken').textContent = t('pairing.selectCode'); }
 });
 $('#authForm').addEventListener('submit', submitAuth);
 $('#lockButton').addEventListener('click', lockConsole);
@@ -515,7 +568,6 @@ $('#lockForm').addEventListener('submit', saveAutoLock);
 $('#passwordForm').addEventListener('submit', changePassword);
 $('#settingsForm').addEventListener('submit', saveNotificationSettings);
 $('#testNotifications').addEventListener('click', testNotifications);
-$('#refreshAudit').addEventListener('click', refreshAudit);
 $('#refreshPerformance').addEventListener('click', refreshPerformance);
 ['mousemove', 'mousedown', 'keydown', 'wheel', 'touchstart'].forEach((type) => document.addEventListener(type, reportActivity, { passive: true }));
 
@@ -529,8 +581,7 @@ async function start() {
 setInterval(refreshLocal, 4000);
 setInterval(refreshClients, 4000);
 setInterval(() => {
-  if (!auth.authenticated) return;
-  if (currentView === 'audit') refreshAudit();
+  if (!ready()) return;
   if (currentView === 'performance') refreshPerformance();
   incidentsUi.refresh();
   ticketsUi.load();
