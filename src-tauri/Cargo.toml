@@ -1,6 +1,6 @@
 [package]
 name = "veille-parc"
-version = "0.3.0"
+version = "0.4.0"
 description = "Tableau de bord de supervision du parc informatique"
 authors = ["Veille-Parc"]
 edition = "2021"
@@ -29,6 +29,8 @@ qrcode = { version = "0.14", default-features = false, features = ["svg"] }
 # self-signed certificate generated on first start.
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 rcgen = { version = "0.13", default-features = false, features = ["crypto", "pem", "ring"] }
+# Encrypted backups (ChaCha20-Poly1305); already used by rustls.
+ring = "0.17"
 
 # Argon2 est volontairement coûteux : sans optimisation, la connexion prendrait
 # plusieurs secondes en mode développement.

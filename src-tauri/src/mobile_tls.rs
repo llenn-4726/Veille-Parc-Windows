@@ -1,4 +1,4 @@
-//! HTTPS endpoint for the phone app.
+//! HTTPS endpoint for the phone app and for the reports of the computers.
 //!
 //! The console creates its own self-signed certificate on first start and keeps it in the
 //! configuration folder. There is no certificate authority on a school or office network, so
@@ -6,8 +6,9 @@
 //! shows the fingerprint it received, and the app keeps that fingerprint after the first
 //! connection (trust on first use). A different certificate later is refused by the app.
 //!
-//! The server is deliberately tiny: it reads one request head (no body, at most 8 KiB),
-//! answers once and closes the connection. Only the read-only fleet view goes through it.
+//! The server is deliberately tiny: it reads one request head (at most 8 KiB) and, for a POST,
+//! a body of known length (at most `max_body` bytes), answers once and closes the connection.
+//! The read-only fleet view and the reports of the computers go through it.
 
 use std::io::{self, Read, Write};
 use std::net::{IpAddr, TcpListener, TcpStream};
@@ -27,7 +28,7 @@ pub const KEY_FILE: &str = "mobile-tls-key.pem";
 
 /// Longest request head accepted: a phone sends a few hundred bytes.
 const MAX_HEAD_BYTES: usize = 8 * 1024;
-/// A connection that has not finished its TLS handshake and sent its whole request head by
+/// A connection that has not finished its TLS handshake and sent its whole request by
 /// then is closed, however slowly it sends (one byte every few seconds would otherwise hold
 /// a connection slot for as long as it likes).
 const REQUEST_DEADLINE: Duration = Duration::from_secs(15);
@@ -92,6 +93,8 @@ pub struct Request {
     pub path: String,
     pub authorization: String,
     pub source_ip: IpAddr,
+    /// Body of a POST request; empty otherwise.
+    pub body: Vec<u8>,
 }
 
 pub struct Response {
@@ -101,7 +104,7 @@ pub struct Response {
 
 /// Accepts connections until the listener fails. One thread per connection, at most
 /// `max_in_flight` at once: extra connections are closed straight away.
-pub fn serve<F>(listener: TcpListener, config: Arc<ServerConfig>, max_in_flight: usize, handler: F)
+pub fn serve<F>(listener: TcpListener, config: Arc<ServerConfig>, max_in_flight: usize, max_body: usize, handler: F)
 where
     F: Fn(&Request) -> Response + Send + Sync + 'static,
 {
@@ -116,20 +119,28 @@ where
         }
         let (config, handler, in_flight) = (config.clone(), handler.clone(), in_flight.clone());
         thread::spawn(move || {
-            let _ = handle_connection(stream, config, handler.as_ref());
+            let _ = handle_connection(stream, config, max_body, handler.as_ref());
             in_flight.fetch_sub(1, Ordering::SeqCst);
         });
     }
 }
 
-fn handle_connection(stream: TcpStream, config: Arc<ServerConfig>, handler: &dyn Fn(&Request) -> Response) -> io::Result<()> {
+fn handle_connection(stream: TcpStream, config: Arc<ServerConfig>, max_body: usize, handler: &dyn Fn(&Request) -> Response) -> io::Result<()> {
     let source_ip = stream.peer_addr()?.ip();
     stream.set_write_timeout(Some(WRITE_TIMEOUT))?;
     let connection = ServerConnection::new(config).map_err(io::Error::other)?;
     let mut tls = StreamOwned::new(connection, Deadline { stream, until: Instant::now() + REQUEST_DEADLINE });
     let response = match read_head(&mut tls)? {
-        Some(head) => match parse_head(&head, source_ip) {
-            Some(request) => handler(&request),
+        Some((head, rest)) => match parse_head(&head, source_ip) {
+            Some((mut request, length)) if request.method == "POST" => match length {
+                None => Response { status: 411, body: r#"{"error":"length-required"}"#.into() },
+                Some(length) if length > max_body => Response { status: 413, body: r#"{"error":"body-too-large"}"#.into() },
+                Some(length) => {
+                    request.body = read_body(&mut tls, rest, length)?;
+                    handler(&request)
+                }
+            },
+            Some((request, _)) => handler(&request),
             None => Response { status: 400, body: r#"{"error":"bad-request"}"#.into() },
         },
         None => Response { status: 431, body: r#"{"error":"request-too-large"}"#.into() },
@@ -156,8 +167,9 @@ impl Write for Deadline {
     fn flush(&mut self) -> io::Result<()> { self.stream.flush() }
 }
 
-/// Reads up to the blank line that ends the request head. `None` if the head is too large.
-fn read_head(stream: &mut impl Read) -> io::Result<Option<Vec<u8>>> {
+/// Reads up to the blank line that ends the request head. Returns the head and the bytes read
+/// after it (the start of the body); `None` if the head is too large.
+fn read_head(stream: &mut impl Read) -> io::Result<Option<(Vec<u8>, Vec<u8>)>> {
     let mut head = Vec::with_capacity(1024);
     let mut chunk = [0u8; 1024];
     loop {
@@ -166,26 +178,45 @@ fn read_head(stream: &mut impl Read) -> io::Result<Option<Vec<u8>>> {
         head.extend_from_slice(&chunk[..read]);
         if let Some(end) = head.windows(4).position(|window| window == b"\r\n\r\n") {
             if end > MAX_HEAD_BYTES { return Ok(None); }
+            let rest = head.split_off(end + 4);
             head.truncate(end);
-            return Ok(Some(head));
+            return Ok(Some((head, rest)));
         }
         if head.len() > MAX_HEAD_BYTES { return Ok(None); }
     }
 }
 
-fn parse_head(head: &[u8], source_ip: IpAddr) -> Option<Request> {
+/// Reads the rest of a body of `length` bytes, of which `start` has already arrived.
+fn read_body(stream: &mut impl Read, mut start: Vec<u8>, length: usize) -> io::Result<Vec<u8>> {
+    start.truncate(length);
+    let mut chunk = [0u8; 8192];
+    while start.len() < length {
+        let wanted = (length - start.len()).min(chunk.len());
+        let read = stream.read(&mut chunk[..wanted])?;
+        if read == 0 { return Err(io::ErrorKind::UnexpectedEof.into()); }
+        start.extend_from_slice(&chunk[..read]);
+    }
+    Ok(start)
+}
+
+/// The request and its Content-Length, if it has one. Chunked bodies are not supported: a POST
+/// without Content-Length gets 411.
+fn parse_head(head: &[u8], source_ip: IpAddr) -> Option<(Request, Option<usize>)> {
     let text = std::str::from_utf8(head).ok()?;
     let mut lines = text.split("\r\n");
     let mut request_line = lines.next()?.split(' ');
     let method = request_line.next()?.to_owned();
     let path = request_line.next()?.to_owned();
     if !request_line.next()?.starts_with("HTTP/1.") { return None; }
-    let authorization = lines
-        .filter_map(|line| line.split_once(':'))
-        .find(|(name, _)| name.trim().eq_ignore_ascii_case("authorization"))
-        .map(|(_, value)| value.trim().to_owned())
-        .unwrap_or_default();
-    Some(Request { method, path, authorization, source_ip })
+    let headers: Vec<(&str, &str)> = lines.filter_map(|line| line.split_once(':')).map(|(name, value)| (name.trim(), value.trim())).collect();
+    let header = |wanted: &str| headers.iter().find(|(name, _)| name.eq_ignore_ascii_case(wanted)).map(|(_, value)| *value);
+    let authorization = header("authorization").unwrap_or_default().to_owned();
+    let length = match header("content-length") {
+        Some(value) => Some(value.parse::<usize>().ok()?),
+        None => None,
+    };
+    if header("transfer-encoding").is_some() { return None; }
+    Some((Request { method, path, authorization, source_ip, body: Vec::new() }, length))
 }
 
 fn render(response: &Response) -> String {
@@ -195,6 +226,8 @@ fn render(response: &Response) -> String {
         401 => "Unauthorized",
         403 => "Forbidden",
         404 => "Not Found",
+        411 => "Length Required",
+        413 => "Payload Too Large",
         431 => "Request Header Fields Too Large",
         _ => "Internal Server Error",
     };
@@ -213,13 +246,21 @@ mod tests {
     #[test]
     fn request_heads_are_parsed_and_bounded() {
         let ip: IpAddr = "192.168.1.20".parse().unwrap();
-        let request = parse_head(b"GET /api/mobile/overview HTTP/1.1\r\nHost: x\r\nauthorization:  Bearer abc \r\nAccept: */*", ip).unwrap();
-        assert_eq!((request.method.as_str(), request.path.as_str(), request.authorization.as_str()), ("GET", "/api/mobile/overview", "Bearer abc"));
+        let (request, length) = parse_head(b"GET /api/mobile/overview HTTP/1.1\r\nHost: x\r\nauthorization:  Bearer abc \r\nAccept: */*", ip).unwrap();
+        assert_eq!((request.method.as_str(), request.path.as_str(), request.authorization.as_str(), length), ("GET", "/api/mobile/overview", "Bearer abc", None));
+        let (_, length) = parse_head(b"POST /api/report HTTP/1.1\r\nContent-Length: 42", ip).unwrap();
+        assert_eq!(length, Some(42));
+        assert!(parse_head(b"POST /api/report HTTP/1.1\r\nContent-Length: -1", ip).is_none());
+        assert!(parse_head(b"POST /api/report HTTP/1.1\r\nTransfer-Encoding: chunked", ip).is_none());
         assert!(parse_head(b"GET /x", ip).is_none());
         assert!(parse_head(b"GET /x SMTP/1.0", ip).is_none());
 
-        let mut complete = &b"GET / HTTP/1.1\r\nHost: x\r\n\r\nignored"[..];
-        assert_eq!(read_head(&mut complete).unwrap().unwrap(), b"GET / HTTP/1.1\r\nHost: x");
+        let mut complete = &b"GET / HTTP/1.1\r\nHost: x\r\n\r\nbody"[..];
+        assert_eq!(read_head(&mut complete).unwrap().unwrap(), (b"GET / HTTP/1.1\r\nHost: x".to_vec(), b"body".to_vec()));
+        let mut more = &b" of the report, and more"[..];
+        assert_eq!(read_body(&mut more, b"start".to_vec(), 19).unwrap(), b"start of the report");
+        let mut short = &b"ab"[..];
+        assert!(read_body(&mut short, Vec::new(), 10).is_err());
         let huge = format!("GET / HTTP/1.1\r\nX: {}\r\n\r\n", "a".repeat(MAX_HEAD_BYTES + 10));
         assert!(read_head(&mut huge.as_bytes()).unwrap().is_none());
         let mut cut = &b"GET / HTTP/1.1\r\n"[..];

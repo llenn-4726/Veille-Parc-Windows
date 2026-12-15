@@ -37,7 +37,7 @@ export function setupAgents({ call, escapeHtml }) {
       const version = device.metrics.agentVersion || '';
       const target = latest[kind] || '';
       const outdated = !version || Boolean(target && compareVersions(version, target) < 0);
-      return [device.id, { kind, version, target, outdated }];
+      return [device.id, { kind, version, target, outdated, secure: Boolean(device.secure) }];
     }));
     return latest;
   }
@@ -53,7 +53,8 @@ export function setupAgents({ call, escapeHtml }) {
     if (!entry) return '';
     const state = !entry.outdated ? t('agents.upToDate') : entry.version ? t('agents.update', { target: entry.target }) : t('agents.unknownHint', { target: entry.target });
     return `<div class="details-title" style="margin-top:16px">${escapeHtml(t('agents.title'))}</div>
-      <div class="agent-line${entry.outdated ? ' warn' : ''}"><b>${escapeHtml(t(`agents.kind.${entry.kind}`))} ${escapeHtml(entry.version || t('agents.unknown'))}</b> · ${escapeHtml(state)}</div>`;
+      <div class="agent-line${entry.outdated ? ' warn' : ''}"><b>${escapeHtml(t(`agents.kind.${entry.kind}`))} ${escapeHtml(entry.version || t('agents.unknown'))}</b> · ${escapeHtml(state)}</div>
+      <div class="agent-line${entry.secure ? '' : ' warn'}">${escapeHtml(t(entry.secure ? 'agents.transportHttps' : 'agents.transportHttp'))}</div>`;
   }
 
   /** "2 device(s) run an outdated client…" above the device list, or nothing. */
